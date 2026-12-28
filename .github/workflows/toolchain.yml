@@ -216,7 +216,7 @@ jobs:
             /tmp/host-pgo/host-clang-pgo-metadata.json
             /tmp/host-pgo/SHA256SUMS-host-pgo.txt
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
 
   build-toolchain:
     name: Build LLVM/Clang (Stage 2) + Dual Sysroot + Rust + sccache Image
@@ -225,6 +225,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
+      actions: write
       contents: write
       packages: write
     steps:
@@ -562,6 +563,8 @@ jobs:
       - name: Build and push toolchain Docker image
         if: ${{ needs.resolve-inputs.outputs.repackage_only != 'true' }}
         id: image-push
+        env:
+          DOCKER_BUILD_NO_SUMMARY: "true"
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -612,7 +615,7 @@ jobs:
           name: toolchain-lock-updated
           path: /tmp/toolchain-lock-updated.json
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
 
       - name: Package redistributable toolchain .tar.zst archives
         env:
@@ -955,3 +958,18 @@ jobs:
             printf '### Repository Lockfile Update\n'
             printf -- '- Committed and pushed updated `toolchain.lock.json` to branch `%s` (`%s`).\n' "$TARGET_BRANCH" "$IMAGE_DIGEST"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up consumed intermediate artifacts
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          ids="$(gh api "repos/${GH_REPOSITORY}/actions/runs/${RUN_ID}/artifacts" \
+            --jq '.artifacts[] | select(.name == "host-clang-pgo") | .id' || true)"
+          for aid in $ids; do
+            gh api -X DELETE "repos/${GH_REPOSITORY}/actions/artifacts/${aid}" && \
+              echo "[cleanup] Deleted consumed intermediate artifact host-clang-pgo (id=${aid})" || true
+          done

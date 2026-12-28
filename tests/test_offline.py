@@ -224,6 +224,22 @@ class RepoPolicyTests(unittest.TestCase):
             m1_jobs = m1_doc["jobs"]
             self.assertEqual(set(m1_jobs.keys()), {"resolve", "build", "verify-cross-arch"})
             self.assertEqual(m1_jobs["verify-cross-arch"]["needs"], ["resolve", "build"])
+            for yf in wf_files:
+                wf_doc = yaml.safe_load(yf.read_text(encoding="utf-8"))
+                for job_name, job_obj in (wf_doc.get("jobs") or {}).items():
+                    for step in (job_obj.get("steps") or []):
+                        uses = str(step.get("uses") or "")
+                        if uses.startswith("actions/upload-artifact"):
+                            ret = (step.get("with") or {}).get("retention-days")
+                            self.assertIsNotNone(ret, f"Missing retention-days on {yf.name}:{job_name}:{step.get('name')}")
+                            self.assertLessEqual(
+                                int(ret),
+                                1,
+                                f"retention-days={ret} exceeds 1 on {yf.name}:{job_name}:{step.get('name')}",
+                            )
+        self.assertIn("DOCKER_BUILD_NO_SUMMARY", tc_text)
+        self.assertIn("actions/artifacts/", tc_text)
+        self.assertIn("actions/artifacts/", m1_text)
 
     def test_no_hardcoded_toolchain_versions_and_sha256_repo(self) -> None:
         forbidden_ver = re.compile(

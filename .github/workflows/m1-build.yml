@@ -159,7 +159,7 @@ jobs:
           name: m1-pinned-manifest
           path: /tmp/m1-pin/pinned.json
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   build:
     name: Build & Verify (${{ matrix.arch }})
@@ -303,7 +303,7 @@ jobs:
           name: m1-build-${{ matrix.arch }}
           path: /tmp/out/*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   verify-cross-arch:
     name: Verify Cross-Arch Revision Consistency
@@ -311,6 +311,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      actions: write
       contents: read
     steps:
       - name: Checkout repository
@@ -363,3 +364,36 @@ jobs:
               echo '```'
             done
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up intermediate artifacts and superseded caches
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          CHANNEL: ${{ needs.resolve.outputs.channel }}
+          CLANG_VER: ${{ needs.resolve.outputs.clang_version }}
+        run: |
+          ids="$(gh api "repos/${GH_REPOSITORY}/actions/runs/${RUN_ID}/artifacts" \
+            --jq '.artifacts[] | select(.name == "m1-pinned-manifest") | .id' || true)"
+          for aid in $ids; do
+            gh api -X DELETE "repos/${GH_REPOSITORY}/actions/artifacts/${aid}" && \
+              echo "[cleanup] Deleted intermediate artifact m1-pinned-manifest (id=${aid})" || true
+          done
+          for arch in x86-64 x86-64-v3; do
+            prefix="ccache-m1-clang${CLANG_VER}-${arch}-${CHANNEL}-"
+            stale_ids="$(gh api "repos/${GH_REPOSITORY}/actions/caches?per_page=100" | \
+              python3 -c '
+          import json, sys
+          prefix = sys.argv[1]
+          items = [c for c in json.load(sys.stdin).get("actions_caches", []) if str(c.get("key", "")).startswith(prefix)]
+          items.sort(key=lambda c: str(c.get("created_at", "")), reverse=True)
+          for c in items[1:]:
+              print(c["id"])
+          ' "$prefix" || true)"
+            for cid in $stale_ids; do
+              gh api -X DELETE "repos/${GH_REPOSITORY}/actions/caches/${cid}" && \
+                echo "[cleanup] Deleted superseded cache ${prefix}* (id=${cid})" || true
+            done
+          done
