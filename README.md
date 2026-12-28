@@ -39,6 +39,16 @@
 
 ---
 
+## 雙軌發佈與保留策略 / Dual-Track Release & Retention Policy (M1+)
+
+本專案自 M1–M3 起採 **方案 A（雙軌解耦發佈）**，`packages/manifest.json` 將底層穩定相依套件（`libs`）與兩個獨立發佈頻道分離：
+
+- **Daily / Nightly 頻道（GitHub `Latest`）**：追蹤 FFmpeg `master` 與 mpv `master`；GitHub Release 的 `Latest` 標記固定指向最新 Daily 建置，保留最新 14 個日常版本，清理流程絕不刪除 `stable`、`toolchain-latest` 或 `pgo-latest`。
+- **Stable 頻道（`stable` tag，`--latest=false`）**：事件驅動（僅於上游釋出新穩定版時觸發），將 **FFmpeg 穩定版（`nX.Y(.Z)`）** 與 **mpv 穩定版（`vX.Y.Z`）** 解耦獨立建置與驗證，避免單一上游重大 API/ABI 變更互相卡住，並搭配各自相容之 PGO profile。
+- **驗證通過後滾動保留（`stable` + `stable-1`）**：`stable` Release 內固定保留**最新 `stable` 與前一版 `stable-1`**（含對應之 `SHA256SUMS`、`revisions.json` 與 GPLv3 授權合規檔）。只有在新的 `stable` 建置**完整通過驗證且正常完成 Release 發佈之後**，才移除 `stable` Release 內舊的 **`stable-2`** 版本檔案；若建置、驗證或上傳任一步驟失敗，既有 `stable` 與 `stable-1` 維持原狀不刪。
+
+---
+
 ## 首次啟動工具鏈 CI 與 GHCR 容器影像 / First-Time Toolchain CI
 
 ```powershell
