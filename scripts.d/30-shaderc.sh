@@ -40,6 +40,7 @@ DESTDIR="$STAGE_DIR" ninja -C "$BUILD_DIR" install
 
 rm -rf "${STAGE_DIR}${PREFIX}/bin"
 rm -f "${STAGE_DIR}${PREFIX}"/lib/*.dll.a
+rm -f "${STAGE_DIR}${PREFIX}/lib/pkgconfig/SPIRV-Tools-shared.pc"
 cp -a "${STAGE_DIR}${PREFIX}/." "$PREFIX/"
 rm -rf "$STAGE_DIR"
 

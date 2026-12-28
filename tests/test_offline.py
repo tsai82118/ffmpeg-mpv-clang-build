@@ -332,9 +332,23 @@ class RepoPolicyTests(unittest.TestCase):
         self.assertIn('--preprocessor="${BIN_DIR}/${TARGET_ARCH}-rc-cpp"', engine_text)
         self.assertIn('exec -a "${BIN_DIR}/${TARGET_ARCH}-windres" "${CLANG_ROOT}/bin/llvm-rc"', engine_text)
         self.assertIn('ln -sfn "${TARGET_ARCH}-clang" "$BIN_DIR/${TARGET_ARCH}-cc"', engine_text)
-        self.assertIn("pkgconfig = '${BIN_DIR}/${TARGET_ARCH}-pkg-config'", engine_text)
-        self.assertNotIn("pkg-config = '${BIN_DIR}/${TARGET_ARCH}-pkg-config'", engine_text)
-        self.assertNotIn("pkgconfig = '${BIN_DIR}/${TARGET_ARCH}-pkgconf'", engine_text)
+        self.assertIn("pkg-config = '${BIN_DIR}/${TARGET_ARCH}-pkg-config'", engine_text)
+        self.assertNotIn("pkgconfig = ", engine_text)
+        self.assertIn("sanitize_and_verify_pkgconfig", engine_text)
+
+        vk_sh = (REPO_ROOT / "scripts.d" / "25-vulkan-shim-loader.sh").read_text(encoding="utf-8")
+        self.assertIn('cmake -S "$SRC_DIR/Vulkan-Headers"', vk_sh)
+        self.assertIn('"$PREFIX/include/vulkan/vulkan.h"', vk_sh)
+        self.assertIn('"$PREFIX/include/vk_video/vulkan_video_codec_h264std.h"', vk_sh)
+
+        shaderc_sh = (REPO_ROOT / "scripts.d" / "30-shaderc.sh").read_text(encoding="utf-8")
+        self.assertIn("SPIRV-Tools-shared.pc", shaderc_sh)
+
+        sdl2_sh = (REPO_ROOT / "scripts.d" / "42-sdl2.sh").read_text(encoding="utf-8")
+        self.assertIn("Libs: -L${libdir} -lSDL2 ", sdl2_sh)
+
+        m1_wf = (REPO_ROOT / ".github" / "workflows" / "m1-build.yml").read_text(encoding="utf-8")
+        self.assertIn("!cancelled() && steps.build.outcome != 'skipped'", m1_wf)
 
 
 class ToolchainScriptsTests(unittest.TestCase):

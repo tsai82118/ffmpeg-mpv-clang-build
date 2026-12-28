@@ -290,7 +290,8 @@ jobs:
           ls -lh /tmp/out
 
       - name: Save ccache (${{ matrix.arch }})
-        if: ${{ success() }}
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        continue-on-error: true
         uses: actions/cache/save@v6
         with:
           path: /tmp/ccache

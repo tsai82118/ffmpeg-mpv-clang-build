@@ -454,7 +454,7 @@ cpp = '${BIN_DIR}/${TARGET_ARCH}-clang++'
 ar = '${BIN_DIR}/${TARGET_ARCH}-ar'
 strip = '${BIN_DIR}/${TARGET_ARCH}-strip'
 windres = '${BIN_DIR}/${TARGET_ARCH}-windres'
-pkgconfig = '${BIN_DIR}/${TARGET_ARCH}-pkg-config'
+pkg-config = '${BIN_DIR}/${TARGET_ARCH}-pkg-config'
 
 [built-in options]
 pkg_config_path = ['${PREFIX}/lib/pkgconfig', '${PREFIX}/share/pkgconfig']
@@ -504,6 +504,45 @@ print(d["manifest_sha256"], d["ffmpeg_ref"], d["ffmpeg_commit"])
 log "Build engine | clang=${CLANG_VER} arch=${GCC_ARCH} profile=${PROFILE} channel=${CHANNEL} license=${LICENSE} jobs=${JOBS} lto_jobs=${LTO_JOBS} tier=${AUTO_VM_TIER}"
 log "FFmpeg=${RESOLVED_FFMPEG_REF} (${RESOLVED_FFMPEG_COMMIT}) | manifest_sha256=${MANIFEST_SHA256}"
 
+sanitize_and_verify_pkgconfig() {
+    local stage_pkg="$1"
+    python3 - "$PREFIX" "$BIN_DIR/${TARGET_ARCH}-pkg-config" "$stage_pkg" <<'PY_PC_VERIFY'
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+prefix = Path(sys.argv[1])
+pkgconf = sys.argv[2]
+stage_pkg = sys.argv[3]
+pc_files = []
+for sub in ("lib/pkgconfig", "share/pkgconfig"):
+    d = prefix / sub
+    if d.is_dir():
+        pc_files.extend(sorted(d.glob("*.pc")))
+
+for pc in pc_files:
+    txt = pc.read_text(encoding="utf-8", errors="replace")
+    new_txt = txt.replace("-lstdc++", "-lc++ -lc++abi")
+    if new_txt != txt:
+        pc.write_text(new_txt, encoding="utf-8", newline="\n")
+    name = pc.stem
+    res = subprocess.run([pkgconf, "--cflags", "--libs", name], capture_output=True, text=True)
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout).strip()
+        raise SystemExit(f"ERROR: [{stage_pkg}] pkg-config validation failed for {pc.name}: {detail}")
+    prefix_str = str(prefix)
+    for tok in shlex.split(res.stdout):
+        if tok.startswith("-I") and len(tok) > 2:
+            inc_dir = tok[2:]
+            if inc_dir == prefix_str or inc_dir.startswith(prefix_str + "/"):
+                if not Path(inc_dir).is_dir():
+                    raise SystemExit(
+                        f"ERROR: [{stage_pkg}] {pc.name} references missing include dir: {inc_dir}"
+                    )
+PY_PC_VERIFY
+}
+
 # Build every declarative stage in DAG order.
 mapfile -t STAGE_LINES < <(python3 -B "$SCRIPT_DIR/manifest_tool.py" list-stages --pinned "$PINNED_MANIFEST")
 for line in "${STAGE_LINES[@]}"; do
@@ -537,6 +576,7 @@ for line in "${STAGE_LINES[@]}"; do
         bash "$stage_path"
     )
     unset CI_LINK_METRICS CI_LINK_PHASE CI_LINK_TRACE
+    sanitize_and_verify_pkgconfig "$pkg"
     engine_phase_end
     rm -rf "$pkg_build" "$pkg_src"
 done

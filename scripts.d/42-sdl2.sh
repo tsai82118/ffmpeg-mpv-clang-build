@@ -28,7 +28,8 @@ for ln in txt.splitlines():
     ln = re.sub(r"\s+-Dmain=SDL_main\b", "", ln)
     if ln.startswith("Libs:"):
         ln = re.sub(r"\s+-lSDL2\b", "", ln)
-        ln = re.sub(r"^Libs:\s*", "Libs: -lSDL2 ", ln)
+        ln = re.sub(r"\s+-L\$\{libdir\}\b", "", ln)
+        ln = re.sub(r"^Libs:\s*", "Libs: -L${libdir} -lSDL2 ", ln)
     out.append(ln.rstrip())
 pc.write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
 PY_PC
