@@ -1,0 +1,16 @@
+{
+  "toolchain_builder": "standalone-mit",
+  "image_repo": "ghcr.io/tsai82118/ffmpeg-mpv-clang-build/toolchain",
+  "image_digest": "sha256:1785bf55dc72ca50a849a15d65c8c57917ea1360e804792503f9c5dba1109a59",
+  "clang_version": "23",
+  "clang_full_version": "23.1.8",
+  "llvm_commit": "8bd1f7f0e77138b8a5a310dd1d74e74510aa32a3",
+  "mingw_commit": "9b3dd0125792fe94d16cacdc596dbd42fca1b369",
+  "rust_toolchain": "1.101.0",
+  "host_pgo": true,
+  "rust_release_version": "1.101.0",
+  "mingw_version": "v14.0.0",
+  "cargo_c_version": "v0.10.28",
+  "sccache_version": "v0.23.0",
+  "definition_sha256": "109cf04dbb418d2d7de7d7dedf9051023956b805a83c6680efe5c87f8cb4f0c0"
+}
