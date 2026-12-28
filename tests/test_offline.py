@@ -332,6 +332,9 @@ class RepoPolicyTests(unittest.TestCase):
         self.assertIn('--preprocessor="${BIN_DIR}/${TARGET_ARCH}-rc-cpp"', engine_text)
         self.assertIn('exec -a "${BIN_DIR}/${TARGET_ARCH}-windres" "${CLANG_ROOT}/bin/llvm-rc"', engine_text)
         self.assertIn('ln -sfn "${TARGET_ARCH}-clang" "$BIN_DIR/${TARGET_ARCH}-cc"', engine_text)
+        self.assertIn("pkgconfig = '${BIN_DIR}/${TARGET_ARCH}-pkg-config'", engine_text)
+        self.assertNotIn("pkg-config = '${BIN_DIR}/${TARGET_ARCH}-pkg-config'", engine_text)
+        self.assertNotIn("pkgconfig = '${BIN_DIR}/${TARGET_ARCH}-pkgconf'", engine_text)
 
 
 class ToolchainScriptsTests(unittest.TestCase):

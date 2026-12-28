@@ -454,8 +454,7 @@ cpp = '${BIN_DIR}/${TARGET_ARCH}-clang++'
 ar = '${BIN_DIR}/${TARGET_ARCH}-ar'
 strip = '${BIN_DIR}/${TARGET_ARCH}-strip'
 windres = '${BIN_DIR}/${TARGET_ARCH}-windres'
-pkg-config = '${BIN_DIR}/${TARGET_ARCH}-pkg-config'
-pkgconfig = '${BIN_DIR}/${TARGET_ARCH}-pkgconf'
+pkgconfig = '${BIN_DIR}/${TARGET_ARCH}-pkg-config'
 
 [built-in options]
 pkg_config_path = ['${PREFIX}/lib/pkgconfig', '${PREFIX}/share/pkgconfig']
