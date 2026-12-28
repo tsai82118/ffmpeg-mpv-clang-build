@@ -23,7 +23,6 @@ else:
 
 CLANG_VER_RE = re.compile(r"^[0-9]{1,3}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
-SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 GIT_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 DATE_TAG_RE = re.compile(r"^[0-9]{8}$")
@@ -37,9 +36,9 @@ REQUIRED_UPSTREAM_KEYS = (
     "libplacebo",
 )
 PGO_LICENSE = "gplv3-synthetic-lavfi"
-PGO_FILENAME_RE = re.compile(r"^pgo-clang([0-9]{1,3})-(x86-64-v3|x86-64)\.profdata$")
+PGO_FILENAME_RE = re.compile(r"^pgo-clang-(x86-64-v3|x86-64)\.profdata$")
 SUMS_LINE_RE = re.compile(
-    r"^([0-9a-f]{64})  (pgo-clang[0-9]{1,3}-(?:x86-64-v3|x86-64)\.profdata)$"
+    r"^([0-9a-f]{64})  (pgo-clang-(?:x86-64-v3|x86-64)\.profdata)$"
 )
 
 
@@ -84,12 +83,6 @@ def _validate_digest(digest: str, label: str = "toolchain_digest") -> str:
     if not isinstance(digest, str) or not DIGEST_RE.fullmatch(digest):
         raise ValueError(f"{label} must match sha256:<64 lowercase hex characters> (got {digest!r})")
     return digest
-
-
-def _validate_sha40(sha: object, label: str) -> str:
-    if not isinstance(sha, str) or not SHA40_RE.fullmatch(sha):
-        raise ValueError(f"{label} must be a 40-character lowercase hexadecimal SHA (got {sha!r})")
-    return sha
 
 
 def _validate_git_sha(sha: object, label: str) -> str:
@@ -173,7 +166,7 @@ def decide_pgo(
         return {"should_pgo": True, "reason": "previous pgo-metadata.json missing archives", "age_days": age_days}
 
     for arch in arches:
-        expected_name = f"pgo-clang{clang_version}-{arch}.profdata"
+        expected_name = f"pgo-clang-{arch}.profdata"
         entry = archives.get(expected_name)
         if (
             not isinstance(entry, dict)
@@ -225,7 +218,7 @@ def _validate_upstream_commits(raw: object) -> dict[str, str]:
         raise ValueError("upstream_commits must be a JSON object")
     out: dict[str, str] = {}
     for key in REQUIRED_UPSTREAM_KEYS:
-        out[key] = _validate_sha40(raw.get(key), f"upstream_commits[{key}]")
+        out[key] = _validate_git_sha(raw.get(key), f"upstream_commits[{key}]")
     return out
 
 
@@ -277,7 +270,7 @@ def assemble_pgo_release(
         if desc_path.name != f"pgo-arch-{arch}.json":
             raise ValueError(f"PGO descriptor filename does not match arch {arch}")
 
-        expected_filename = f"pgo-clang{clang_version}-{arch}.profdata"
+        expected_filename = f"pgo-clang-{arch}.profdata"
         filename = desc.get("filename")
         if filename != expected_filename:
             raise ValueError(f"unexpected filename in {desc_path}: {filename!r} (expected {expected_filename!r})")
@@ -317,7 +310,7 @@ def assemble_pgo_release(
 
         commits = _validate_upstream_commits(desc.get("upstream_commits"))
         llvm_commit = str(desc.get("llvm_commit") or "").lower()
-        if llvm_commit and not SHA40_RE.fullmatch(llvm_commit):
+        if llvm_commit and not GIT_SHA_RE.fullmatch(llvm_commit):
             raise ValueError(f"invalid llvm_commit in {desc_path}: {llvm_commit!r}")
         clang_full = str(desc.get("clang_full_version") or "")
 
@@ -490,15 +483,15 @@ def verify_pgo_manifest(
     archives = metadata.get("archives")
     if not isinstance(archives, dict) or set(archives) != set(sums):
         raise ValueError("pgo-metadata archives keys must exactly match SHA256SUMS-pgo.txt")
-    required = {f"pgo-clang{expected_clang_ver}-{arch}.profdata" for arch in VALID_ARCHES}
+    required = {f"pgo-clang-{arch}.profdata" for arch in VALID_ARCHES}
     if set(archives) != required:
         raise ValueError(f"Incomplete pgo-latest architecture set: expected {sorted(required)}")
 
     verified: dict[str, dict[str, Any]] = {}
     for filename, manifest_digest in sums.items():
         match = PGO_FILENAME_RE.fullmatch(filename)
-        if not match or match.group(1) != expected_clang_ver:
-            raise ValueError(f"unexpected profile filename for clang {expected_clang_ver}: {filename}")
+        if not match:
+            raise ValueError(f"unexpected profile filename: {filename}")
         entry = archives[filename]
         if not isinstance(entry, dict):
             raise ValueError(f"metadata entry for {filename} must be a JSON object")

@@ -302,6 +302,13 @@ def describe_rust_nightly_relation(
         return ""
     match = _NIGHTLY_RE.fullmatch(rust_toolchain)
     if not match:
+        rustc_semver = _parse_semver(rust_toolchain)
+        latest_ver = _parse_semver(latest_stable)
+        if rustc_semver is not None and latest_ver is not None:
+            if rustc_semver < latest_ver:
+                return f"Locked stable Rust `{rust_toolchain}` is **behind** Rust `{latest_stable}` stable."
+            if rustc_semver == latest_ver:
+                return f"Locked stable Rust `{rust_toolchain}` matches Rust `{latest_stable}` stable."
         return f"Locked toolchain (`toolchain.lock.json`): `{rust_toolchain}`."
     date_str = match.group(1)
     latest_ver = _parse_semver(latest_stable)
@@ -721,7 +728,7 @@ def render_changelog_section(
 
         if callout:
             blocks.append("")
-            blocks.append(f"> **Rust nightly check:** {callout}")
+            blocks.append(f"> **Rust toolchain check:** {callout}")
 
         summary = (
             f"<summary><strong>{_escape_html_text(component)}</strong> "

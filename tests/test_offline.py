@@ -164,8 +164,15 @@ class RepoPolicyTests(unittest.TestCase):
         self.assertIn("train-host-clang-pgo:", tc_text)
         self.assertIn("build-toolchain:", tc_text)
         self.assertIn("needs.train-host-clang-pgo.result == 'skipped'", tc_text)
-        self.assertIn("toolchain-llvm${CLANG_VER}-host-pgo.tar.zst", tc_text)
-        self.assertNotIn("Clang 23", tc_text)
+        self.assertIn("toolchain-host.tar.zst", tc_text)
+        self.assertIn("toolchain-host-pgo.tar.zst", tc_text)
+        self.assertIn("${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.date_tag }}", tc_text)
+        self.assertNotIn(":llvm", tc_text)
+        self.assertIsNone(re.search(r"clang_root_(?:\$|\d)", tc_text))
+        self.assertIn("build_diagnostics.py run stage1-host-pgo", tc_text)
+        self.assertIn("build_diagnostics.py run stage2-toolchain", tc_text)
+        tw_text = (REPO_ROOT / ".github" / "workflows" / "toolchain-watch.yml").read_text(encoding="utf-8")
+        self.assertIn("build_diagnostics.py run toolchain-watch", tw_text)
         add_idx = tc_text.index("git add -- toolchain.lock.json")
         diff_idx = tc_text.index("git diff --cached --quiet -- toolchain.lock.json")
         self.assertLess(add_idx, diff_idx, "git add must run before git diff --cached for lockfile bootstrap")
@@ -175,13 +182,49 @@ class RepoPolicyTests(unittest.TestCase):
             self.assertEqual(set(jobs.keys()), {"resolve-inputs", "train-host-clang-pgo", "build-toolchain"})
             self.assertEqual(jobs["build-toolchain"]["needs"], ["resolve-inputs", "train-host-clang-pgo"])
 
+    def test_no_hardcoded_toolchain_versions_and_sha256_repo(self) -> None:
+        forbidden_ver = re.compile(
+            r':-23\b|or "23"|release/23\.x|llvm23|clang23|pgo-clang23|'
+            r'SCCACHE_VERSION="v|SCCACHE_SHA256="|clang_root_\$\{CLANG_VER\}|toolchain-llvm\$\{CLANG_VER\}'
+        )
+        scan_roots = [
+            REPO_ROOT / "scripts",
+            REPO_ROOT / "docker",
+            REPO_ROOT / ".github" / "workflows",
+            REPO_ROOT / ".github" / "ISSUE_TEMPLATE",
+        ]
+        for root in scan_roots:
+            for p in sorted(root.rglob("*")):
+                if not p.is_file() or "__pycache__" in p.parts:
+                    continue
+                text = p.read_text(encoding="utf-8", errors="replace")
+                match = forbidden_ver.search(text)
+                self.assertIsNone(
+                    match,
+                    f"Hardcoded version pattern {match.group(0)!r} found in {p.relative_to(REPO_ROOT)}" if match else "",
+                )
+
+        obj_fmt = subprocess.run(
+            ["git", "rev-parse", "--show-object-format"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        self.assertEqual(obj_fmt, "sha256")
+
     def test_toolchain_builder_and_dockerfile_invariants(self) -> None:
         bt = (REPO_ROOT / "scripts" / "build-toolchain.sh").read_text(encoding="utf-8")
         df = (REPO_ROOT / "docker" / "Dockerfile.toolchain").read_text(encoding="utf-8")
 
         self.assertIn('SYSROOT_ARCH_LIST=(x86-64-v3 x86-64)', bt)
-        self.assertIn('SCCACHE_VERSION="v0.23.0"', bt)
-        self.assertIn('SCCACHE_SHA256="14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb"', bt)
+        self.assertIn('cmake llvm clang lld libc compiler-rt', bt)
+        self.assertIn('CLANG_ROOT="$OUT_DIR/clang_root"', bt)
+        self.assertIn('SCCACHE_REPO_URL="https://github.com/mozilla/sccache.git"', bt)
+        self.assertIn('resolve_latest_v_tag "$MINGW_REPO_URL"', bt)
+        self.assertIn('resolve_latest_v_tag "$SCCACHE_REPO_URL"', bt)
+        self.assertIn('REQUESTED_RUST_TOOLCHAIN:-stable', bt)
+        self.assertIn('SCCACHE_SHA_FILE="$WORK_DIR/sccache.tar.gz.sha256"', bt)
         self.assertIn("-mguard=cf", bt)
         self.assertIn("--enable-cfguard", bt)
         self.assertIn("-DCOMPILER_RT_BUILD_PROFILE=ON", bt)
@@ -223,10 +266,10 @@ class ToolchainScriptsTests(unittest.TestCase):
         with self.assertRaises(self.resolver.ResolveError):
             self.resolver.resolve_inputs(track_upstream=True, repackage_only=False, host_pgo=True, llvm_ref="../bad")
 
-        sha_obj = "1" * 40
-        sha_peeled = "2" * 40
-        ls_out = f"{sha_obj}\trefs/tags/llvmorg-23.1.9\n{sha_peeled}\trefs/tags/llvmorg-23.1.9^{{}}\n"
-        self.assertEqual(self.resolver.parse_ls_remote_sha(ls_out, "llvmorg-23.1.9"), sha_peeled)
+        sha_obj = "1" * 64
+        sha_peeled = "2" * 64
+        ls_out = f"{sha_obj}\trefs/tags/llvmorg-25.0.0\n{sha_peeled}\trefs/tags/llvmorg-25.0.0^{{}}\n"
+        self.assertEqual(self.resolver.parse_ls_remote_sha(ls_out, "llvmorg-25.0.0"), sha_peeled)
 
         tags_out = (
             "a" * 40 + "\trefs/tags/llvmorg-23.1.8\n"
@@ -234,24 +277,42 @@ class ToolchainScriptsTests(unittest.TestCase):
             + "c" * 40 + "\trefs/tags/llvmorg-24.1.0-rc1\n"
         )
         self.assertEqual(self.resolver.parse_latest_stable_llvm_tag(tags_out), ("24", "llvmorg-24.1.0"))
+        self.assertEqual(
+            self.resolver.parse_latest_v_tag("a" * 40 + "\trefs/tags/v0.22.0\n" + "b" * 64 + "\trefs/tags/v0.23.0\n"),
+            "v0.23.0",
+        )
 
         with tempfile.TemporaryDirectory() as tmp:
             missing_lock = Path(tmp) / "toolchain.lock.json"
             with self.assertRaises(self.resolver.ResolveError):
                 self.resolver.resolve_inputs(track_upstream=False, repackage_only=False, host_pgo=True, lock_path=missing_lock)
 
-            fake_ls = lambda url, ref, timeout=90: ("a" * 40 if "llvm" in url else "b" * 40)
-            with mock.patch.object(self.resolver, "resolve_remote_commit", side_effect=fake_ls):
+            def fake_git(args: list[str], **_kw):
+                url = args[-1]
+                if "llvm-project" in url:
+                    return "a" * 64 + "\trefs/tags/llvmorg-24.1.2\n"
+                if "mingw-w64" in url:
+                    return "b" * 40 + "\trefs/tags/v14.0.0\n"
+                if "sccache" in url:
+                    return "c" * 40 + "\trefs/tags/v0.23.0\n"
+                raise AssertionError(url)
+
+            fake_commit = lambda url, ref, timeout=90: ("a" * 64 if "llvm" in url else "b" * 40)
+            with mock.patch.object(self.resolver, "_run_git", side_effect=fake_git), \
+                 mock.patch.object(self.resolver, "resolve_remote_commit", side_effect=fake_commit):
                 res = self.resolver.resolve_inputs(
                     track_upstream=True,
                     repackage_only=False,
                     host_pgo=True,
-                    llvm_ref="release/23.x",
                     lock_path=missing_lock,
                 )
-            self.assertEqual(res["clang_ver"], "23")
-            self.assertEqual(res["llvm_commit"], "a" * 40)
+            self.assertEqual(res["clang_ver"], "24")
+            self.assertEqual(res["llvm_ref"], "llvmorg-24.1.2")
+            self.assertEqual(res["llvm_commit"], "a" * 64)
+            self.assertEqual(res["mingw_ref"], "v14.0.0")
             self.assertEqual(res["mingw_commit"], "b" * 40)
+            self.assertEqual(res["rust_toolchain"], "stable")
+            self.assertEqual(res["sccache_version"], "v0.23.0")
             self.assertEqual(res["enable_host_pgo"], "true")
 
     def test_update_toolchain_lock_bootstrap_without_existing_file(self) -> None:
@@ -271,11 +332,11 @@ class ToolchainScriptsTests(unittest.TestCase):
                     "--repo-root", str(REPO_ROOT),
                     "--image-repo", "ghcr.io/tsai82118/ffmpeg-mpv-clang-build/toolchain",
                     "--image-digest", "sha256:" + "a" * 64,
-                    "--clang-version", "23",
-                    "--clang-full-version", "23.1.9",
-                    "--llvm-commit", "b" * 40,
-                    "--mingw-commit", "c" * 40,
-                    "--rust-toolchain", "nightly-2026-12-28",
+                    "--clang-version", "24",
+                    "--clang-full-version", "24.1.0",
+                    "--llvm-commit", "b" * 64,
+                    "--mingw-commit", "c" * 64,
+                    "--rust-toolchain", "1.100.1",
                     "--host-pgo", "true",
                     "--sccache-version", "v0.23.0",
                 ])
@@ -283,6 +344,9 @@ class ToolchainScriptsTests(unittest.TestCase):
             data = json.loads(out_lock.read_text(encoding="utf-8"))
             self.assertEqual(data["toolchain_builder"], "standalone-mit")
             self.assertIs(data["host_pgo"], True)
+            self.assertEqual(data["llvm_commit"], "b" * 64)
+            self.assertEqual(data["mingw_commit"], "c" * 64)
+            self.assertEqual(data["rust_toolchain"], "1.100.1")
             self.assertEqual(data["sccache_version"], "v0.23.0")
             self.assertNotIn("recipe_commit", data)
             self.assertEqual(data["definition_sha256"], self.checker.definition_sha256(REPO_ROOT))
@@ -339,7 +403,7 @@ class ToolchainScriptsTests(unittest.TestCase):
     def test_verify_toolchain_release_with_host_pgo_archive(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
-            archive = tdir / "toolchain-llvm23-host-pgo.tar.zst"
+            archive = tdir / "toolchain-host-pgo.tar.zst"
             payload = b"mock-zstd-payload"
             archive.write_bytes(payload)
             digest = sha256_bytes(payload)
@@ -349,8 +413,8 @@ class ToolchainScriptsTests(unittest.TestCase):
             meta.write_text(
                 json.dumps({
                     "repository": "tsai82118/ffmpeg-mpv-clang-build",
-                    "clang_version": "23",
-                    "mingw_commit": "a" * 40,
+                    "clang_version": "24",
+                    "mingw_commit": "a" * 64,
                     "sccache_version": "v0.23.0",
                     "host_pgo": True,
                     "archives": {archive.name: {"sha256": digest, "size_bytes": len(payload)}},
@@ -363,7 +427,7 @@ class ToolchainScriptsTests(unittest.TestCase):
                 "--sums-file", str(sums),
                 "--metadata-file", str(meta),
                 "--repo", "tsai82118/ffmpeg-mpv-clang-build",
-                "--expected-clang-ver", "23",
+                "--expected-clang-ver", "24",
                 "--require-archive", archive.name,
             ])
             self.assertEqual(rc, 0)
@@ -377,7 +441,7 @@ class ToolchainScriptsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tc_dir = Path(tmp) / "tc"
             work_dir = Path(tmp) / "work"
-            (tc_dir / "clang_root_23").mkdir(parents=True)
+            (tc_dir / "clang_root").mkdir(parents=True)
             work_dir.mkdir(parents=True)
             for fname, required, patterns, _url, _comp, _spdx in self.tc_lic.TOOLCHAIN_LICENSE_SPECS:
                 if not required:
@@ -388,7 +452,7 @@ class ToolchainScriptsTests(unittest.TestCase):
             rc = self.tc_lic.collect_toolchain_licenses(tc_dir, work_dir, False, True, True)
             self.assertEqual(rc, 0)
             self.assertTrue((tc_dir / "LICENSES" / "sccache-LICENSE.txt").is_file())
-            self.assertTrue((tc_dir / "clang_root_23" / "LICENSES-toolchain" / "sccache-LICENSE.txt").is_file())
+            self.assertTrue((tc_dir / "clang_root" / "LICENSES-toolchain" / "sccache-LICENSE.txt").is_file())
 
 
 class ComplianceAndResourceTests(unittest.TestCase):
@@ -472,9 +536,9 @@ class ComplianceAndResourceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             in_dir = Path(tmp) / "in"
             out_dir = Path(tmp) / "out"
-            builder = "2" * 40
+            builder = "2" * 64
             msha = "3" * 64
-            upstream = {k: "4" * 40 for k in pr.REQUIRED_UPSTREAM_KEYS}
+            upstream = {k: "4" * 64 for k in pr.REQUIRED_UPSTREAM_KEYS}
             revs_common = {
                 "verification_complete": True,
                 "saved_utc": "2026-12-28T12:00:00Z",
@@ -488,7 +552,7 @@ class ComplianceAndResourceTests(unittest.TestCase):
             for arch in ("x86-64-v3", "x86-64"):
                 adir = in_dir / f"pgo-{arch}"
                 adir.mkdir(parents=True)
-                fname = f"pgo-clang23-{arch}.profdata"
+                fname = f"pgo-clang-{arch}.profdata"
                 blob = f"profdata-{arch}".encode("ascii")
                 (adir / fname).write_bytes(blob)
                 (adir / "revisions.json").write_text(json.dumps(revs_common), encoding="utf-8", newline="\n")
@@ -498,9 +562,9 @@ class ComplianceAndResourceTests(unittest.TestCase):
                         "filename": fname,
                         "size_bytes": len(blob),
                         "sha256": sha256_bytes(blob),
-                        "clang_version": "23",
-                        "clang_full_version": "23.1.9",
-                        "llvm_commit": "5" * 40,
+                        "clang_version": "24",
+                        "clang_full_version": "24.1.0",
+                        "llvm_commit": "5" * 64,
                         "toolchain_digest": digest,
                         "fp_contract_mode": "on",
                         "cfg_enabled": True,
@@ -515,7 +579,7 @@ class ComplianceAndResourceTests(unittest.TestCase):
                 in_dir=in_dir,
                 out_dir=out_dir,
                 repository="tsai82118/ffmpeg-mpv-clang-build",
-                clang_version="23",
+                clang_version="24",
                 toolchain_digest=digest,
                 builder_commit=builder,
                 date_tag="20261228",
@@ -529,7 +593,7 @@ class ComplianceAndResourceTests(unittest.TestCase):
                 sums_file=out_dir / "SHA256SUMS-pgo.txt",
                 metadata_file=out_dir / "pgo-metadata.json",
                 repo="tsai82118/ffmpeg-mpv-clang-build",
-                expected_clang_ver="23",
+                expected_clang_ver="24",
                 expected_toolchain_digest=digest,
             )
             self.assertEqual(verified["status"], "verified")
@@ -544,6 +608,93 @@ class ComplianceAndResourceTests(unittest.TestCase):
         p_high = vm.compute_profile(8, 64.0, 60.0, 4.0, 120.0)
         self.assertEqual(p_high["AUTO_VM_TIER"], "HIGH_RAM")
         self.assertEqual(p_high["AUTO_FULL_LTO_TIER"], "2")
+
+
+class BuildDiagnosticsTests(unittest.TestCase):
+    def test_multiline_cmake_error_annotation(self) -> None:
+        bd = load_module(SCRIPTS_DIR / "build_diagnostics.py", "build_diagnostics")
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "CI_RETRIES_LEFT": "0"}):
+            lines = [
+                "-- compiler-rt project is disabled",
+                "CMake Error at CMakeLists.txt:740 (message):",
+                "  LLVM libc is not found at",
+                "  /tmp/toolchain-pgo-work/src/llvm/cmake/Modules/../../libc.",
+                "",
+                "-- Configuring incomplete, errors occurred!",
+            ]
+            with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as fh:
+                script = Path(fh.name)
+                fh.write(
+                    "import sys\n"
+                    + "".join(f"print({ln!r})\n" for ln in lines)
+                    + "sys.exit(1)\n"
+                )
+            try:
+                res = subprocess.run(
+                    [sys.executable, str(SCRIPTS_DIR / "build_diagnostics.py"), "run", "stage1-host-pgo", sys.executable, str(script)],
+                    capture_output=True,
+                    text=True,
+                    env={**os.environ, "GITHUB_ACTIONS": "true", "CI_RETRIES_LEFT": "0"},
+                )
+                self.assertEqual(res.returncode, 1)
+                self.assertIn("::error title=CI failure (stage1-host-pgo)::", res.stdout)
+                self.assertIn("CMake Error at CMakeLists.txt:740 (message): LLVM libc is not found at /tmp/toolchain-pgo-work/src/llvm/cmake/Modules/../../libc.", res.stdout)
+                self.assertNotIn("Configuring incomplete", res.stdout.splitlines()[-1])
+            finally:
+                script.unlink(missing_ok=True)
+        ex = bd.Excerpt()
+        ex.add(1, "CMake Error at CMakeLists.txt:740 (message):")
+        ex.add(2, "  LLVM libc is not found at")
+        ex.add(3, "  /tmp/libc.")
+        ex.add(4, "-- Configuring incomplete, errors occurred!")
+        self.assertEqual(
+            bd.annotation_cause(ex),
+            "CMake Error at CMakeLists.txt:740 (message): LLVM libc is not found at /tmp/libc.",
+        )
+
+    def test_secret_redaction_and_tail_fallback(self) -> None:
+        secret_tok = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6"
+        lines = [
+            f"token={secret_tok}",
+            "Authorization: Bearer super_secret_bearer_token",
+            "fetch https://example.com/file?token=supersecret",
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "MIIBOgIBAAJBALeakedKeyDataHere",
+            "-----END RSA PRIVATE KEY-----",
+            f"error: failed with {secret_tok} and https://example.com/x?sig=secret",
+        ]
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as fh:
+            script = Path(fh.name)
+            fh.write(
+                "import sys\n"
+                + "".join(f"print({ln!r})\n" for ln in lines)
+                + "sys.exit(2)\n"
+            )
+        try:
+            res = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "build_diagnostics.py"), "run", "stage2-toolchain", sys.executable, str(script)],
+                capture_output=True,
+                text=True,
+                env={**os.environ, "GITHUB_ACTIONS": "true", "CI_RETRIES_LEFT": "0"},
+            )
+            self.assertEqual(res.returncode, 2)
+            for forbidden in (secret_tok, "super_secret_bearer_token", "supersecret", "MIIBOgIBAAJBALeakedKeyDataHere", "sig=secret"):
+                self.assertNotIn(forbidden, res.stdout)
+            self.assertIn("[redacted private key]", res.stdout)
+            self.assertIn("::error title=CI failure (stage2-toolchain)::", res.stdout)
+        finally:
+            script.unlink(missing_ok=True)
+
+        bd = load_module(SCRIPTS_DIR / "build_diagnostics.py", "build_diagnostics")
+        ex_no_err = bd.Excerpt()
+        ex_no_err.add(1, "[monitor 12:00:00Z +1m | build] load=1.0")
+        ex_no_err.add(2, "step one completed")
+        ex_no_err.add(3, "step two finished")
+        ex_no_err.add(4, "unexpected silent abort")
+        self.assertEqual(
+            bd.annotation_cause(ex_no_err),
+            "step one completed | step two finished | unexpected silent abort",
+        )
 
 
 if __name__ == "__main__":

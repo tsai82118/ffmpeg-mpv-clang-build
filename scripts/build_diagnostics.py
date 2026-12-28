@@ -32,7 +32,8 @@ ERROR = re.compile(
     r"permission denied|no rule to make target|unknown option|command not found|"
     r"no such file or directory|failed to (?:download|clone|fetch)|traceback \(most recent call last\))"
     r"|^CMake Error(?! at .*-(?:build|install|configure|download|patch)-.*\.cmake)"
-    r"|^ninja: error:|^configure: error:|^ERROR\s+\S|^(?:docker: )?Error response from daemon:"
+    r"|^ld\.lld: error:|^curl: \(\d+\)|^sha256sum:.*FAILED|^tar:.*(?:Error|Cannot)|^gh:\s+"
+    r"|^ninja: error:|^configure: error:|^ERROR(?:\s+\S|:)|^(?:docker: )?Error response from daemon:"
 )
 TARGET = re.compile(r"(?:^|[\s/])packages/([\w.+-]+)-prefix/src/\1-stamp/([\w.+-]+)")
 STEPS = ("configure", "build", "install", "download", "patch", "update")
@@ -81,6 +82,7 @@ class Excerpt:
         self.context = []
         self.line = 0
         self.cause = ""
+        self.cause_idx = -1
 
     def add(self, number, line):
         text = line if len(line) <= 1200 else line[:1197] + "..."
@@ -88,6 +90,7 @@ class Excerpt:
         if "[safe-make] Serial -j1 retry succeeded" in line:
             self.line = 0
             self.cause = ""
+            self.cause_idx = -1
             self.context.clear()
         if self.line and number <= self.line + 30:
             self.context.append(text)
@@ -97,6 +100,7 @@ class Excerpt:
             self.line = number
             self.cause = text
             self.context = [*list(self.tail)[-30:], text]
+            self.cause_idx = len(self.context) - 1
         self.tail.append(text)
 
     def report(self, name):
@@ -142,6 +146,31 @@ def annotation_cause(context: Excerpt) -> str:
         for line in reversed(context.tail):
             if re.match(r"^[\w.]+(?:Error|Exception): ", line):
                 return line
+    if context.cause and (
+        context.cause.rstrip().endswith(":")
+        or context.cause.startswith(("CMake Error", "FAILED:"))
+    ) and context.cause_idx >= 0:
+        details: list[str] = []
+        for follow in context.context[context.cause_idx + 1:]:
+            stripped = follow.strip()
+            if (
+                not stripped
+                or stripped.startswith(("-- Configuring incomplete", "ninja: build stopped", "[monitor "))
+            ):
+                break
+            details.append(stripped)
+            if len(details) >= 4:
+                break
+        if details:
+            return " ".join([context.cause.strip(), *details])
+    if not context.cause:
+        tail_lines = [
+            ln.strip()
+            for ln in context.tail
+            if ln.strip() and not ln.startswith(("[monitor ", "[log] "))
+        ]
+        if tail_lines:
+            return " | ".join(tail_lines[-3:])
     return context.cause
 
 
@@ -150,11 +179,13 @@ def annotate_failure(stage: str, rc: int, cause: str) -> None:
     # streams and seeing the final status. Never trust a child-supplied title.
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("CI_RETRIES_LEFT", "0") != "0":
         return
+    safe_stage = re.sub(r"[^A-Za-z0-9._:/ -]", "", stage).strip() or "build"
     message = f"[{stage}] {cause or 'See the failed step log for details'} (exit {rc})"
     message = " ".join(message.split())
-    if len(message) > 600:
-        message = message[:570] + f"... (exit {rc})"
-    print("::error title=CI failure::" + message.replace("%", "%25"), flush=True)
+    if len(message) > 900:
+        message = message[:870] + f"... (exit {rc})"
+    escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    print(f"::error title=CI failure ({safe_stage})::{escaped}", flush=True)
 
 
 def run_filtered(stage, command):

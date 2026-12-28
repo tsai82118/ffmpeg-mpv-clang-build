@@ -726,8 +726,8 @@ def main() -> int:
         args.smoke = True
     if args.toolchain_digest and not re.fullmatch(r"sha256:[0-9a-f]{64}", args.toolchain_digest):
         parser.error("--toolchain-digest must match sha256:<64 lowercase hex characters>")
-    if args.ffmpeg_commit and not re.fullmatch(r"[0-9a-f]{40}", args.ffmpeg_commit):
-        parser.error("--ffmpeg-commit must be a full 40-character lowercase SHA")
+    if args.ffmpeg_commit and not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", args.ffmpeg_commit):
+        parser.error("--ffmpeg-commit must be a full 40- or 64-character lowercase hex SHA")
 
     tmp_ctx = None
     try:

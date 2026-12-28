@@ -30,7 +30,7 @@ body:
       label: "受影響產物 / Affected Artifact"
       options:
         - "toolchain-latest (.tar.zst)"
-        - "toolchain-llvm<N>-host-pgo.tar.zst"
+        - "toolchain-host-pgo.tar.zst"
         - "GHCR container image"
         - "ffmpeg-gpl-win64-clang-x86-64-v3"
         - "ffmpeg-gpl-win64-clang-x86-64"
@@ -44,7 +44,7 @@ body:
     id: release_tag
     attributes:
       label: "發行標籤、Commit 與 Clang 版本 / Tag, Commit & Clang Version"
-      placeholder: "toolchain-latest / commit SHA / Clang 23.1.x"
+      placeholder: "toolchain-latest / commit SHA / clang_full_version"
     validations:
       required: true
 

@@ -17,7 +17,7 @@ IMAGE_RE = re.compile(r"^ghcr\.io/[a-z0-9._/-]{1,200}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 CLANG_MAJOR_RE = re.compile(r"^[0-9]{1,3}$")
 CLANG_FULL_RE = re.compile(r"^([0-9]{1,3})\.[0-9]+\.[0-9]+$")
-SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 RUST_TOOLCHAIN_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 SCCACHE_VER_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
 
@@ -48,9 +48,9 @@ def build_updated_lock(
     if not full_match or full_match.group(1) != clang_version:
         raise ValueError("clang_full_version must be major.minor.patch and match clang_version")
     if not SHA_RE.fullmatch(llvm_commit):
-        raise ValueError("llvm_commit must be a full lowercase 40-character SHA")
+        raise ValueError("llvm_commit must be a full lowercase 40- or 64-character hex SHA")
     if not SHA_RE.fullmatch(mingw_commit):
-        raise ValueError("mingw_commit must be a full lowercase 40-character SHA")
+        raise ValueError("mingw_commit must be a full lowercase 40- or 64-character hex SHA")
     if not RUST_TOOLCHAIN_RE.fullmatch(rust_toolchain):
         raise ValueError("rust_toolchain contains unsupported characters")
     if sccache_version and not SCCACHE_VER_RE.fullmatch(sccache_version):
@@ -100,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rust-toolchain", required=True)
     parser.add_argument("--toolchain-builder", default="standalone-mit")
     parser.add_argument("--host-pgo", default="false", help="true or false")
-    parser.add_argument("--sccache-version", default="", help="pinned sccache version (e.g. v0.23.0)")
+    parser.add_argument("--sccache-version", default="", help="resolved sccache version (vX.Y.Z)")
     parser.add_argument("--summary", type=Path, help="append the exact JSON to this GitHub step summary")
     parser.add_argument("--timeout", type=int, default=60)
     args = parser.parse_args(argv)

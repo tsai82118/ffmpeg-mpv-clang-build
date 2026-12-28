@@ -19,7 +19,7 @@ import tempfile
 ARCHIVE_NAME_RE = re.compile(r"^[A-Za-z0-9._+-]+\.tar\.zst$")
 HEX_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 CLANG_VER_RE = re.compile(r"^[0-9]{1,3}$")
-COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+COMMIT_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 SCCACHE_VER_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
 TAR_VERBOSE_RE = re.compile(r"^\S+\s+\S+\s+\d+\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}\s+(.*)$")
 
@@ -99,7 +99,7 @@ def verify_manifest(args: argparse.Namespace) -> dict[str, object]:
         raise ValueError(f"metadata Clang version {clang_ver} does not match expected {args.expected_clang_ver}")
     mingw_commit = metadata.get("mingw_commit")
     if mingw_commit is not None and mingw_commit != "" and (not isinstance(mingw_commit, str) or not COMMIT_SHA_RE.fullmatch(mingw_commit)):
-        raise ValueError("metadata mingw_commit must be a 40-character lowercase hexadecimal SHA")
+        raise ValueError("metadata mingw_commit must be a 40- or 64-character lowercase hexadecimal SHA")
     sccache_version = metadata.get("sccache_version")
     if sccache_version is not None and sccache_version != "" and (not isinstance(sccache_version, str) or not SCCACHE_VER_RE.fullmatch(sccache_version)):
         raise ValueError("metadata sccache_version must match v<major>.<minor>.<patch>")

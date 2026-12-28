@@ -25,7 +25,7 @@ LLVM_TAG_RE = re.compile(r"^refs/tags/llvmorg-(\d+)\.(\d+)\.(\d+)$")
 RUST_TAG_RE = re.compile(r"^refs/tags/(\d+)\.(\d+)\.(\d+)$")
 V_TAG_RE = re.compile(r"^refs/tags/v(\d+)\.(\d+)\.(\d+)$")
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
-SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
@@ -174,7 +174,7 @@ def check_rust(lock: dict[str, Any], *, timeout: int = 60) -> list[dict[str, str
         "severity": severity,
         "current": version_text(current),
         "latest": version_text(latest),
-        "details": "A newer stable Rust release tag is available; nightly date tags are ignored.",
+        "details": "A newer stable Rust release tag is available.",
     }]
 
 

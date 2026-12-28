@@ -39,7 +39,8 @@ jobs:
         env:
           GH_REPOSITORY: ${{ github.repository }}
         run: |
-          python3 scripts/check_toolchain_updates.py \
+          python3 -u scripts/build_diagnostics.py run toolchain-watch \
+            python3 scripts/check_toolchain_updates.py \
             --lock toolchain.lock.json \
             --repo-root . \
             --repo-slug "$GH_REPOSITORY" \
@@ -53,7 +54,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TOOLCHAIN_NOTIFY_WEBHOOK_URL: ${{ secrets.TOOLCHAIN_NOTIFY_WEBHOOK_URL }}
         run: |
-          python3 scripts/sync_toolchain_watch_issue.py \
+          python3 -u scripts/build_diagnostics.py run toolchain-watch-sync \
+            python3 scripts/sync_toolchain_watch_issue.py \
             --report /tmp/toolchain-watch.json \
             --repo-root . \
             --lock toolchain.lock.json \

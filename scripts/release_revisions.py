@@ -11,6 +11,9 @@ from typing import Any
 import zipfile
 
 
+GIT_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+
+
 def merge_revisions(paths: dict[str, Path], *, builder: str, ffmpeg: str, digest: str, manifest_sha256: str = "") -> dict[str, Any]:
     if not paths or set(paths) - {"x86-64", "x86-64-v3"}:
         raise ValueError(f"Invalid revision matrix: {sorted(paths)}")
@@ -38,7 +41,7 @@ def merge_revisions(paths: dict[str, Path], *, builder: str, ffmpeg: str, digest
         ):
             raise ValueError(f"{arch}: missing or inconsistent upstream commits")
         for name, sha in upstream.items():
-            if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha) or revisions.get(name) != sha[:12]:
+            if not isinstance(sha, str) or not GIT_SHA_RE.fullmatch(sha) or revisions.get(name) != sha[:12]:
                 raise ValueError(f"{arch}: invalid upstream revision for {name}")
         # Local git am commit IDs include committer timestamps. Compare the
         # actual changes and preserve each build's local IDs separately.
@@ -47,7 +50,7 @@ def merge_revisions(paths: dict[str, Path], *, builder: str, ffmpeg: str, digest
         if not isinstance(local, dict) or not isinstance(changes, dict) or set(local) != set(changes):
             raise ValueError(f"{arch}: missing committed patch metadata")
         for name, head in local.items():
-            if (name not in upstream or not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head)
+            if (name not in upstream or not isinstance(head, str) or not GIT_SHA_RE.fullmatch(head)
                     or not isinstance(changes[name], str) or not re.fullmatch(r"[0-9a-f]{64}", changes[name])):
                 raise ValueError(f"{arch}: invalid committed patch metadata for {name}")
         heads[arch] = local

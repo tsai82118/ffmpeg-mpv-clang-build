@@ -27,7 +27,7 @@ Options:
   --out-dir <dir>                 Extraction destination       (default: /opt/toolchain)
   --tag <release-tag>             GitHub Release tag           (default: toolchain-latest)
   --repo <owner/repo>             Source GitHub repository     (default: tsai82118/ffmpeg-mpv-clang-build)
-  --clang-ver <ver>               Override Clang major version (default: auto from metadata or 23)
+  --clang-ver <ver>               Optional expected Clang major version (default: auto from metadata)
   --with-host-pgo                 Also download and extract Host Clang IR PGO archive (.profdata)
   --expected-sums-sha256 <sha256> Pin the SHA-256 of SHA256SUMS-toolchain.txt
   --no-verify                     Skip SHA-256 verification against SHA256SUMS-toolchain.txt
@@ -140,32 +140,31 @@ else
         echo "ERROR: Could not download toolchain-metadata.json from tag '${TAG}'." >&2
         exit 1
     fi
-    warn "Could not download toolchain-metadata.json from tag '${TAG}'; falling back to --clang-ver or default 23."
+    warn "Could not download toolchain-metadata.json from tag '${TAG}'; skipping metadata version check."
 fi
 
-CLANG_VER="${CLANG_VER:-23}"
-if [[ ! "$CLANG_VER" =~ ^[0-9]{1,3}$ ]]; then
+if [[ -n "$CLANG_VER" && ! "$CLANG_VER" =~ ^[0-9]{1,3}$ ]]; then
     echo "ERROR: Invalid Clang major version '${CLANG_VER}' (expected 1-3 decimal digits)." >&2
     exit 2
 fi
-log "Resolved Clang major version: ${CLANG_VER}"
+log "Target Clang major version: ${CLANG_VER:-auto}"
 
-ARCHIVES=("toolchain-llvm${CLANG_VER}-host.tar.zst" "toolchain-llvm${CLANG_VER}-rustup.tar.zst")
-SUBDIRS=("clang_root_${CLANG_VER}" "rustup")
+ARCHIVES=("toolchain-host.tar.zst" "toolchain-rustup.tar.zst")
+SUBDIRS=("clang_root" "rustup")
 SYSROOT_ARCHES=()
 
 if [[ "$ARCH" == "x86-64-v3" || "$ARCH" == "both" ]]; then
-    ARCHIVES+=("toolchain-llvm${CLANG_VER}-sysroot-x86-64-v3.tar.zst")
+    ARCHIVES+=("toolchain-sysroot-x86-64-v3.tar.zst")
     SUBDIRS+=("sysroot-x86-64-v3")
     SYSROOT_ARCHES+=("x86-64-v3")
 fi
 if [[ "$ARCH" == "x86-64" || "$ARCH" == "both" ]]; then
-    ARCHIVES+=("toolchain-llvm${CLANG_VER}-sysroot-x86-64.tar.zst")
+    ARCHIVES+=("toolchain-sysroot-x86-64.tar.zst")
     SUBDIRS+=("sysroot-x86-64")
     SYSROOT_ARCHES+=("x86-64")
 fi
 if [[ "$WITH_HOST_PGO" -eq 1 ]]; then
-    ARCHIVES+=("toolchain-llvm${CLANG_VER}-host-pgo.tar.zst")
+    ARCHIVES+=("toolchain-host-pgo.tar.zst")
     SUBDIRS+=("host-pgo")
 fi
 
@@ -230,15 +229,15 @@ for sarch in "${SYSROOT_ARCHES[@]}"; do
     touch "${OUT_DIR}/sysroot-${sarch}/.llvm-clang-toolchain-complete"
 done
 
-printf '%s\n' "$CLANG_VER" > "${OUT_DIR}/clang-version.txt"
+[[ -n "$CLANG_VER" ]] && printf '%s\n' "$CLANG_VER" > "${OUT_DIR}/clang-version.txt"
 [[ -n "$BUILT_UTC" ]] && printf '%s\n' "$BUILT_UTC" > "${OUT_DIR}/built-utc.txt"
 [[ -n "$MINGW_COMMIT" ]] && printf '%s\n' "$MINGW_COMMIT" > "${OUT_DIR}/mingw-commit.txt"
 [[ -n "$TOOLCHAIN_BUILDER" ]] && printf '%s\n' "$TOOLCHAIN_BUILDER" > "${OUT_DIR}/toolchain-builder.txt"
 [[ -n "$SCCACHE_VERSION" ]] && printf '%s\n' "$SCCACHE_VERSION" > "${OUT_DIR}/sccache-version.txt"
 [[ -n "$HOST_PGO" ]] && printf '%s\n' "$HOST_PGO" > "${OUT_DIR}/host-pgo.txt"
-if [[ -d "${OUT_DIR}/clang_root_${CLANG_VER}/LICENSES-toolchain" ]]; then
+if [[ -d "${OUT_DIR}/clang_root/LICENSES-toolchain" ]]; then
     rm -rf "${OUT_DIR}/LICENSES"
-    cp -a "${OUT_DIR}/clang_root_${CLANG_VER}/LICENSES-toolchain" "${OUT_DIR}/LICENSES"
+    cp -a "${OUT_DIR}/clang_root/LICENSES-toolchain" "${OUT_DIR}/LICENSES"
 fi
 
 relocate_clang_symlinks() {
@@ -256,9 +255,9 @@ relocate_clang_symlinks() {
         fi
     done
 }
-relocate_clang_symlinks "${OUT_DIR}/clang_root_${CLANG_VER}/bin"
+relocate_clang_symlinks "${OUT_DIR}/clang_root/bin"
 
-python3 - "${OUT_DIR}/clang_root_${CLANG_VER}/bin" "${OUT_DIR}/clang_root_${CLANG_VER}" "${OUT_DIR}/sysroot-${SYSROOT_ARCHES[0]}" <<'PY_RELOCATE_WRAPPERS'
+python3 - "${OUT_DIR}/clang_root/bin" "${OUT_DIR}/clang_root" "${OUT_DIR}/sysroot-${SYSROOT_ARCHES[0]}" <<'PY_RELOCATE_WRAPPERS'
 import os
 import re
 import sys
@@ -300,8 +299,8 @@ if bdir.is_dir():
             os.chmod(p, mode & 0o7777)
 PY_RELOCATE_WRAPPERS
 
-CLANG_BIN="${OUT_DIR}/clang_root_${CLANG_VER}/bin/clang"
-CLANG_CROSS_BIN="${OUT_DIR}/clang_root_${CLANG_VER}/bin/x86_64-w64-mingw32-clang"
+CLANG_BIN="${OUT_DIR}/clang_root/bin/clang"
+CLANG_CROSS_BIN="${OUT_DIR}/clang_root/bin/x86_64-w64-mingw32-clang"
 CARGO_BIN="${OUT_DIR}/rustup/.cargo/bin/cargo"
 if [[ ! -x "$CLANG_BIN" || ! -x "$CLANG_CROSS_BIN" ]]; then
     echo "ERROR: Missing Clang or cross compiler after extraction: $CLANG_BIN / $CLANG_CROSS_BIN" >&2
@@ -317,7 +316,7 @@ if not m:
     preview = "\n".join(text.splitlines()[:20]) or "<empty output>"
     print(f"ERROR: Could not parse Clang version output:\n{preview}", file=sys.stderr)
     raise SystemExit(1)
-if m.group(1) != expected:
+if expected and m.group(1) != expected:
     print(f"ERROR: Clang major version {m.group(1)} does not match expected {expected}", file=sys.stderr)
     raise SystemExit(1)
 print(f"Clang major version verified: {m.group(1)}")
@@ -326,6 +325,10 @@ print(f"Clang major version verified: {m.group(1)}")
         exit 1
     fi
 done
+if [[ -z "$CLANG_VER" ]]; then
+    CLANG_VER="$(CCACHE_DISABLE=1 "$CLANG_BIN" --version | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -n1)"
+    [[ -n "$CLANG_VER" ]] && printf '%s\n' "$CLANG_VER" > "${OUT_DIR}/clang-version.txt"
+fi
 if [[ -x "$CARGO_BIN" ]]; then
     "$CARGO_BIN" --version
 fi
@@ -336,6 +339,6 @@ fi
 
 log "Prebuilt toolchain ready at: $OUT_DIR"
 printf '\nNext step example (export PATH & verify tools):\n'
-printf '  export PATH="%s/clang_root_%s/bin:%s/rustup/.cargo/bin:$PATH"\n' "$OUT_DIR" "$CLANG_VER" "$OUT_DIR"
+printf '  export PATH="%s/clang_root/bin:%s/rustup/.cargo/bin:$PATH"\n' "$OUT_DIR" "$OUT_DIR"
 printf '  export RUSTUP_HOME="%s/rustup/.rustup" CARGO_HOME="%s/rustup/.cargo"\n' "$OUT_DIR" "$OUT_DIR"
 printf '  clang --version && x86_64-w64-mingw32-clang --version && sccache --version\n'

@@ -16,9 +16,7 @@ MINGW_REPO_URL="https://github.com/mingw-w64/mingw-w64.git"
 CPPWINRT_REPO_URL="https://github.com/microsoft/cppwinrt.git"
 WINMD_URL="https://github.com/microsoft/windows-rs/raw/master/crates/libs/default/Windows.winmd"
 CARGO_C_URL="https://github.com/lu-zero/cargo-c/releases/latest/download/cargo-c-x86_64-unknown-linux-musl.tar.gz"
-SCCACHE_VERSION="v0.23.0"
-SCCACHE_SHA256="14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb"
-SCCACHE_URL="https://github.com/mozilla/sccache/releases/download/${SCCACHE_VERSION}/sccache-${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+SCCACHE_REPO_URL="https://github.com/mozilla/sccache.git"
 TARGET_ARCH="x86_64-w64-mingw32"
 RUST_TARGET_TRIPLE="x86_64-pc-windows-gnu"
 
@@ -33,6 +31,8 @@ TRACK_UPSTREAM=0
 REQUESTED_CLANG_VER=""
 REQUESTED_LLVM_REF=""
 REQUESTED_MINGW_REF=""
+REQUESTED_RUST_TOOLCHAIN=""
+REQUESTED_SCCACHE_VER=""
 ENABLE_CPPWINRT=1
 HOST_PGO_MODE="off"
 HOST_PGO_OUT=""
@@ -52,11 +52,13 @@ Options:
   --jobs <N>                   Parallel ninja/make jobs                      [nproc]
   --seed-cache-dir <dir>       Optional folder with prebuilt .tar.zst        [none]
                                toolchain archives to skip compilation
-  --use-lock <file>            Pin LLVM, Clang, MinGW-w64, and Rust from JSON lock
-  --track-upstream             Follow upstream LLVM / MinGW-w64 / Rust
-  --clang-version <N|latest>   Target Clang major version or 'latest' stable tag
-  --llvm-ref <ref>             Explicit llvm-project branch, tag, or 40-char SHA
-  --mingw-ref <ref>            Explicit mingw-w64 branch, tag, or 40-char SHA [master]
+  --use-lock <file>            Pin toolchain components from JSON lock
+  --track-upstream             Follow latest stable upstream releases
+  --clang-version <N|latest>   Optional target Clang major or 'latest'
+  --llvm-ref <ref>             Explicit llvm-project tag, branch, or SHA     [latest stable]
+  --mingw-ref <ref>            Explicit mingw-w64 tag, branch, or SHA        [latest stable]
+  --rust-toolchain <name>      Explicit Rust toolchain name                  [stable]
+  --sccache-version <vX.Y.Z>   Explicit sccache release tag                  [latest stable]
   --no-cppwinrt                Skip building cppwinrt and WinRT headers
   --host-pgo-mode <mode>       Host Clang 2-stage IR PGO: off|train|use      [off]
   --host-pgo-out <file>        Output merged .profdata path (mode=train)
@@ -77,6 +79,8 @@ while [[ $# -gt 0 ]]; do
         --clang-version) REQUESTED_CLANG_VER="$2"; shift 2 ;;
         --llvm-ref) REQUESTED_LLVM_REF="$2"; shift 2 ;;
         --mingw-ref) REQUESTED_MINGW_REF="$2"; shift 2 ;;
+        --rust-toolchain) REQUESTED_RUST_TOOLCHAIN="$2"; shift 2 ;;
+        --sccache-version) REQUESTED_SCCACHE_VER="$2"; shift 2 ;;
         --no-cppwinrt) ENABLE_CPPWINRT=0; shift ;;
         --host-pgo-mode) HOST_PGO_MODE="$2"; shift 2 ;;
         --host-pgo-out) HOST_PGO_OUT="$2"; shift 2 ;;
@@ -124,8 +128,8 @@ if [[ -n "$LOCK_FILE" && "$HOST_PGO_MODE" == "train" ]]; then
     echo "ERROR: --use-lock cannot be combined with --host-pgo-mode train." >&2
     exit 2
 fi
-if [[ -n "$LOCK_FILE" && ( -n "$REQUESTED_CLANG_VER" || -n "$REQUESTED_LLVM_REF" || -n "$REQUESTED_MINGW_REF" ) ]]; then
-    echo "ERROR: --use-lock cannot be combined with --clang-version, --llvm-ref, or --mingw-ref." >&2
+if [[ -n "$LOCK_FILE" && ( -n "$REQUESTED_CLANG_VER" || -n "$REQUESTED_LLVM_REF" || -n "$REQUESTED_MINGW_REF" || -n "$REQUESTED_RUST_TOOLCHAIN" || -n "$REQUESTED_SCCACHE_VER" ) ]]; then
+    echo "ERROR: --use-lock cannot be combined with explicit version/ref overrides." >&2
     exit 2
 fi
 
@@ -148,6 +152,7 @@ LOCK_MINGW_COMMIT=""
 LOCK_CLANG_VER=""
 LOCK_CLANG_FULL_VERSION=""
 LOCK_RUST_TOOLCHAIN=""
+LOCK_SCCACHE_VER=""
 LOCK_FINGERPRINT=""
 if [[ -n "$LOCK_FILE" ]]; then
     LOCK_LINES="$(python3 - "$LOCK_FILE" <<'PY_LOCK'
@@ -161,7 +166,9 @@ fields = {
     "llvm_commit": str(data.get("llvm_commit", "")).lower(),
     "rust_toolchain": str(data.get("rust_toolchain", "")),
     "mingw_commit": str(data.get("mingw_commit", "")).lower(),
+    "sccache_version": str(data.get("sccache_version", "")),
 }
+sha_re = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
 if not re.fullmatch(r"ghcr\.io/[a-z0-9._/-]+", str(data.get("image_repo", ""))):
     raise SystemExit("ERROR: toolchain lock image_repo is invalid")
 if not re.fullmatch(r"sha256:[0-9a-f]{64}", str(data.get("image_digest", ""))):
@@ -172,13 +179,15 @@ if not re.fullmatch(r"[0-9]{1,3}\.[0-9]+\.[0-9]+", fields["clang_full_version"])
     raise SystemExit("ERROR: toolchain lock clang_full_version must be major.minor.patch")
 if fields["clang_full_version"].split(".", 1)[0] != fields["clang_version"]:
     raise SystemExit("ERROR: toolchain lock clang_full_version major does not match clang_version")
-if not re.fullmatch(r"[0-9a-f]{40}", fields["llvm_commit"]):
-    raise SystemExit("ERROR: toolchain lock llvm_commit must be a full 40-character SHA")
+if not re.fullmatch(sha_re, fields["llvm_commit"]):
+    raise SystemExit("ERROR: toolchain lock llvm_commit must be a full 40- or 64-character hex SHA")
 if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", fields["rust_toolchain"]):
     raise SystemExit("ERROR: toolchain lock rust_toolchain is invalid")
-if fields["mingw_commit"] and not re.fullmatch(r"[0-9a-f]{40}", fields["mingw_commit"]):
-    raise SystemExit("ERROR: toolchain lock mingw_commit must be a full 40-character SHA when present")
-print("\n".join(fields[k] for k in ("clang_version", "clang_full_version", "llvm_commit", "rust_toolchain", "mingw_commit")))
+if fields["mingw_commit"] and not re.fullmatch(sha_re, fields["mingw_commit"]):
+    raise SystemExit("ERROR: toolchain lock mingw_commit must be a full 40- or 64-character hex SHA when present")
+if fields["sccache_version"] and not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", fields["sccache_version"]):
+    raise SystemExit("ERROR: toolchain lock sccache_version must match vX.Y.Z when present")
+print("\n".join(fields[k] for k in ("clang_version", "clang_full_version", "llvm_commit", "rust_toolchain", "mingw_commit", "sccache_version")))
 PY_LOCK
 )" || exit 2
     mapfile -t LOCK_FIELDS <<< "$LOCK_LINES"
@@ -187,6 +196,7 @@ PY_LOCK
     LOCK_LLVM_COMMIT="${LOCK_FIELDS[2]}"
     LOCK_RUST_TOOLCHAIN="${LOCK_FIELDS[3]}"
     LOCK_MINGW_COMMIT="${LOCK_FIELDS[4]:-}"
+    LOCK_SCCACHE_VER="${LOCK_FIELDS[5]:-}"
     LOCK_FINGERPRINT="$(sha256sum "$LOCK_FILE" | awk '{print $1}')"
 fi
 
@@ -254,6 +264,26 @@ print(f"{latest[0]} llvmorg-{latest[0]}.{latest[1]}.{latest[2]}")
 '
 }
 
+resolve_latest_v_tag() {
+    local repo_url="$1"
+    git ls-remote --tags --refs "$repo_url" | python3 -c '
+import re, sys
+pat = re.compile(r"^refs/tags/v(\d+)\.(\d+)\.(\d+)$")
+versions = set()
+for line in sys.stdin:
+    parts = line.split()
+    if len(parts) != 2:
+        continue
+    m = pat.fullmatch(parts[1])
+    if m:
+        versions.add(tuple(int(x) for x in m.groups()))
+if not versions:
+    raise SystemExit("ERROR: No stable vX.Y.Z tags found upstream.")
+latest = sorted(versions)[-1]
+print(f"v{latest[0]}.{latest[1]}.{latest[2]}")
+'
+}
+
 fetch_sparse_llvm() {
     local dest="$1" ref="$2"
     rm -rf "$dest"
@@ -262,7 +292,7 @@ fetch_sparse_llvm() {
     git -C "$dest" remote add origin "$LLVM_REPO_URL"
     git -C "$dest" sparse-checkout init --cone
     git -C "$dest" sparse-checkout set \
-        cmake llvm clang lld compiler-rt libcxx libcxxabi libunwind runtimes third-party
+        cmake llvm clang lld libc compiler-rt libcxx libcxxabi libunwind runtimes third-party
     git -C "$dest" fetch --depth 1 --filter=blob:none origin "$ref"
     git -C "$dest" checkout --detach FETCH_HEAD
 }
@@ -378,23 +408,44 @@ SRC_DIR="$WORK_DIR/src"
 RUSTUP_DIR="$OUT_DIR/rustup"
 mkdir -p "$SRC_DIR" "$RUSTUP_DIR"
 
-# Resolve target LLVM ref, Clang major version, and MinGW-w64 ref
+# Resolve target LLVM ref, Clang major version, MinGW-w64 ref, Rust toolchain, and sccache version
 CLANG_VER=""
 LLVM_REF=""
 MINGW_REF=""
+SCCACHE_VER=""
 if [[ -n "$LOCK_FILE" ]]; then
     CLANG_VER="$LOCK_CLANG_VER"
     LLVM_REF="$LOCK_LLVM_COMMIT"
     if [[ -n "$LOCK_MINGW_COMMIT" ]]; then
         MINGW_REF="$LOCK_MINGW_COMMIT"
     else
-        MINGW_REF="master"
-        log "NOTE: Lockfile has no mingw_commit; falling back to mingw-w64 master."
+        MINGW_REF="$(resolve_latest_v_tag "$MINGW_REPO_URL")"
+        log "NOTE: Lockfile has no mingw_commit; resolved latest stable MinGW-w64 tag: $MINGW_REF"
+    fi
+    if [[ -n "$LOCK_SCCACHE_VER" ]]; then
+        SCCACHE_VER="$LOCK_SCCACHE_VER"
+    else
+        SCCACHE_VER="$(resolve_latest_v_tag "$SCCACHE_REPO_URL")"
     fi
 else
-    MINGW_REF="${REQUESTED_MINGW_REF:-master}"
+    if [[ -n "$REQUESTED_MINGW_REF" ]]; then
+        MINGW_REF="$REQUESTED_MINGW_REF"
+    else
+        MINGW_REF="$(resolve_latest_v_tag "$MINGW_REPO_URL")"
+        log "Resolved latest stable MinGW-w64 tag: $MINGW_REF"
+    fi
     validate_git_ref "$MINGW_REF" "mingw-ref"
-    if [[ "$REQUESTED_CLANG_VER" == "latest" ]]; then
+    if [[ -n "$REQUESTED_SCCACHE_VER" ]]; then
+        SCCACHE_VER="$REQUESTED_SCCACHE_VER"
+    else
+        SCCACHE_VER="$(resolve_latest_v_tag "$SCCACHE_REPO_URL")"
+        log "Resolved latest stable sccache tag: $SCCACHE_VER"
+    fi
+    if [[ ! "$SCCACHE_VER" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "ERROR: Invalid --sccache-version '${SCCACHE_VER}' (expected vX.Y.Z)." >&2
+        exit 2
+    fi
+    if [[ "$REQUESTED_CLANG_VER" == "latest" || ( -z "$REQUESTED_CLANG_VER" && -z "$REQUESTED_LLVM_REF" ) ]]; then
         read -r RESOLVED_MAJOR RESOLVED_TAG < <(resolve_latest_llvm_tag)
         CLANG_VER="$RESOLVED_MAJOR"
         LLVM_REF="${REQUESTED_LLVM_REF:-$RESOLVED_TAG}"
@@ -406,33 +457,18 @@ else
         fi
         CLANG_VER="$REQUESTED_CLANG_VER"
         LLVM_REF="${REQUESTED_LLVM_REF:-release/${CLANG_VER}.x}"
-    elif [[ -n "$REQUESTED_LLVM_REF" ]]; then
+    else
         LLVM_REF="$REQUESTED_LLVM_REF"
         if [[ "$LLVM_REF" =~ ^llvmorg-([0-9]{1,3})\. ]]; then
             CLANG_VER="${BASH_REMATCH[1]}"
         elif [[ "$LLVM_REF" =~ ^release/([0-9]{1,3})\.x$ ]]; then
             CLANG_VER="${BASH_REMATCH[1]}"
         fi
-    else
-        if [[ -f "$REPO_ROOT/toolchain.lock.json" ]]; then
-            CLANG_VER="$(python3 - "$REPO_ROOT/toolchain.lock.json" <<'PY_DEF_VER'
-import json, sys
-from pathlib import Path
-try:
-    d = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    print(str(d.get("clang_version", "")).strip())
-except Exception:
-    print("")
-PY_DEF_VER
-)"
-        fi
-        CLANG_VER="${CLANG_VER:-23}"
-        LLVM_REF="release/${CLANG_VER}.x"
     fi
     validate_git_ref "$LLVM_REF" "llvm-ref"
 fi
 
-# If --llvm-ref was e.g. 'main' or a 40-char SHA without --clang-version, clone first to read LLVM_VERSION_MAJOR.
+# If --llvm-ref was e.g. 'main' or a commit SHA without --clang-version, clone first to read LLVM_VERSION_MAJOR.
 LLVM_SRC="$SRC_DIR/llvm"
 if [[ -z "$CLANG_VER" ]]; then
     log "Sparse-cloning llvm-project at $LLVM_REF to detect LLVM major version"
@@ -445,8 +481,8 @@ if [[ ! "$CLANG_VER" =~ ^[0-9]{1,3}$ ]]; then
     exit 1
 fi
 
-RUST_TOOLCHAIN="${LOCK_RUST_TOOLCHAIN:-nightly}"
-CLANG_ROOT="$OUT_DIR/clang_root_${CLANG_VER}"
+RUST_TOOLCHAIN="${LOCK_RUST_TOOLCHAIN:-${REQUESTED_RUST_TOOLCHAIN:-stable}}"
+CLANG_ROOT="$OUT_DIR/clang_root"
 mkdir -p "$CLANG_ROOT"
 
 if [[ -n "$LOCK_FILE" ]]; then
@@ -510,14 +546,14 @@ fi
 
 # Optional offline/local seed cache extraction (never used by GitHub Actions CI)
 if [[ -n "$SEED_CACHE_DIR" && -d "$SEED_CACHE_DIR" && -z "$LOCK_FILE" ]]; then
-    HOST_ARCHIVE="$SEED_CACHE_DIR/toolchain-llvm${CLANG_VER}-host.tar.zst"
+    HOST_ARCHIVE="$SEED_CACHE_DIR/toolchain-host.tar.zst"
     if [[ -f "$HOST_ARCHIVE" && ! -x "$CLANG_ROOT/bin/clang" ]]; then
         log "Extracting host compiler seed archive: $HOST_ARCHIVE"
         tar --zstd -xf "$HOST_ARCHIVE" -C "$CLANG_ROOT"
         relocate_clang_symlinks "$CLANG_ROOT/bin"
     fi
     for arch in x86-64-v3 x86-64; do
-        SYSROOT_ARCHIVE="$SEED_CACHE_DIR/toolchain-llvm${CLANG_VER}-sysroot-${arch}.tar.zst"
+        SYSROOT_ARCHIVE="$SEED_CACHE_DIR/toolchain-sysroot-${arch}.tar.zst"
         SYSROOT_DIR="$OUT_DIR/sysroot-${arch}"
         mkdir -p "$SYSROOT_DIR"
         if [[ -f "$SYSROOT_ARCHIVE" && ! -f "$SYSROOT_DIR/.llvm-clang-toolchain-complete" ]]; then
@@ -526,7 +562,7 @@ if [[ -n "$SEED_CACHE_DIR" && -d "$SEED_CACHE_DIR" && -z "$LOCK_FILE" ]]; then
             touch "$SYSROOT_DIR/.llvm-clang-toolchain-complete"
         fi
     done
-    RUSTUP_ARCHIVE="$SEED_CACHE_DIR/toolchain-llvm${CLANG_VER}-rustup.tar.zst"
+    RUSTUP_ARCHIVE="$SEED_CACHE_DIR/toolchain-rustup.tar.zst"
     if [[ -f "$RUSTUP_ARCHIVE" && ! -x "$RUSTUP_DIR/.cargo/bin/cargo" ]]; then
         log "Extracting Rust toolchain seed archive: $RUSTUP_ARCHIVE"
         mkdir -p "$RUSTUP_DIR"
@@ -549,7 +585,7 @@ if [[ ! -d "$LLVM_SRC/llvm" ]]; then
     fetch_sparse_llvm "$LLVM_SRC" "$LLVM_REF"
 fi
 ACTUAL_LLVM_COMMIT="$(git -C "$LLVM_SRC" rev-parse HEAD)"
-if [[ ! "$ACTUAL_LLVM_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+if [[ ! "$ACTUAL_LLVM_COMMIT" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
     echo "ERROR: Invalid LLVM source commit recorded: $ACTUAL_LLVM_COMMIT" >&2
     exit 1
 fi
@@ -669,7 +705,7 @@ if [[ "$NEED_SYSROOTS" -eq 1 || ! -x "$CLANG_ROOT/bin/gendef" || ! -x "$CLANG_RO
         fetch_mingw_src "$MINGW_SRC" "$MINGW_REF"
     fi
     ACTUAL_MINGW_COMMIT="$(git -C "$MINGW_SRC" rev-parse HEAD)"
-    if [[ ! "$ACTUAL_MINGW_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+    if [[ ! "$ACTUAL_MINGW_COMMIT" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
         echo "ERROR: Invalid MinGW-w64 source commit recorded: $ACTUAL_MINGW_COMMIT" >&2
         exit 1
     fi
@@ -1336,15 +1372,26 @@ log "Ensuring Rust toolchain $RUST_TOOLCHAIN and Windows GNU targets"
 "$CARGO_HOME/bin/rustup" target add --toolchain "$RUST_TOOLCHAIN" x86_64-pc-windows-gnu x86_64-pc-windows-gnullvm
 
 if [[ -z "$LOCK_RUST_TOOLCHAIN" ]]; then
-    RUST_VERSION_LINE="$("$CARGO_HOME/bin/rustc" +nightly --version)"
-    RUST_DATE="$(python3 -c '
+    if [[ "$RUST_TOOLCHAIN" == "stable" ]]; then
+        RUST_VERSION_LINE="$("$CARGO_HOME/bin/rustc" +"$RUST_TOOLCHAIN" --version)"
+        RUST_TOOLCHAIN="$(python3 -c '
 import re, sys
-m = re.search(r"\(([0-9a-f]{8,12}) (\d{4}-\d{2}-\d{2})\)", sys.argv[1])
+m = re.search(r"\brustc\s+(\d+\.\d+\.\d+)\b", sys.argv[1])
+if not m:
+    raise SystemExit(f"ERROR: Could not identify installed stable Rust version: {sys.argv[1]}")
+print(m.group(1))
+' "$RUST_VERSION_LINE")"
+    elif [[ "$RUST_TOOLCHAIN" == "nightly" ]]; then
+        RUST_VERSION_LINE="$("$CARGO_HOME/bin/rustc" +nightly --version)"
+        RUST_DATE="$(python3 -c '
+import re, sys
+m = re.search(r"\(([0-9a-f]{8,16}) (\d{4}-\d{2}-\d{2})\)", sys.argv[1])
 if not m:
     raise SystemExit(f"ERROR: Could not identify the installed nightly Rust date: {sys.argv[1]}")
 print(m.group(2))
 ' "$RUST_VERSION_LINE")"
-    RUST_TOOLCHAIN="nightly-$RUST_DATE"
+        RUST_TOOLCHAIN="nightly-$RUST_DATE"
+    fi
 fi
 
 if [[ ! -x "$CARGO_HOME/bin/cargo-cinstall" ]]; then
@@ -1356,24 +1403,33 @@ if [[ ! -x "$CARGO_HOME/bin/cargo-cinstall" ]]; then
     fi
 fi
 
-# 5b. Pinned Mozilla sccache (SHA-256 verified static musl binary)
+# 5b. Latest-stable Mozilla sccache (verified against official .sha256 sidecar)
 if [[ ! -x "$CARGO_HOME/bin/sccache" ]]; then
-    log "Installing pinned sccache ${SCCACHE_VERSION} into $CARGO_HOME/bin"
+    log "Installing sccache ${SCCACHE_VER} into $CARGO_HOME/bin"
     mkdir -p "$CARGO_HOME/bin"
+    SCCACHE_URL="https://github.com/mozilla/sccache/releases/download/${SCCACHE_VER}/sccache-${SCCACHE_VER}-x86_64-unknown-linux-musl.tar.gz"
     SCCACHE_TGZ="$WORK_DIR/sccache.tar.gz"
+    SCCACHE_SHA_FILE="$WORK_DIR/sccache.tar.gz.sha256"
     SCCACHE_TMP="$WORK_DIR/sccache-extract"
-    rm -rf "$SCCACHE_TGZ" "$SCCACHE_TMP"
+    rm -rf "$SCCACHE_TGZ" "$SCCACHE_SHA_FILE" "$SCCACHE_TMP"
     mkdir -p "$SCCACHE_TMP"
     curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --retry-delay 2 \
         -o "$SCCACHE_TGZ" "$SCCACHE_URL"
-    printf '%s  %s\n' "$SCCACHE_SHA256" "$SCCACHE_TGZ" | sha256sum -c -
+    curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --retry-delay 2 \
+        -o "$SCCACHE_SHA_FILE" "${SCCACHE_URL}.sha256"
+    SCCACHE_EXPECTED_SHA="$(tr -d '[:space:]' < "$SCCACHE_SHA_FILE" | awk '{print $1}')"
+    if [[ ! "$SCCACHE_EXPECTED_SHA" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        echo "ERROR: Invalid upstream sccache .sha256 checksum: '${SCCACHE_EXPECTED_SHA}'" >&2
+        exit 1
+    fi
+    printf '%s  %s\n' "${SCCACHE_EXPECTED_SHA,,}" "$SCCACHE_TGZ" | sha256sum -c -
     tar -xzf "$SCCACHE_TGZ" --strip-components=1 -C "$SCCACHE_TMP"
     install -m 0755 "$SCCACHE_TMP/sccache" "$CARGO_HOME/bin/sccache"
     if [[ -f "$SCCACHE_TMP/LICENSE" ]]; then
         mkdir -p "$SRC_DIR/sccache"
         cp -f "$SCCACHE_TMP/LICENSE" "$SRC_DIR/sccache/LICENSE"
     fi
-    rm -rf "$SCCACHE_TGZ" "$SCCACHE_TMP"
+    rm -rf "$SCCACHE_TGZ" "$SCCACHE_SHA_FILE" "$SCCACHE_TMP"
 fi
 "$CARGO_HOME/bin/sccache" --version
 
@@ -1391,7 +1447,7 @@ printf '%s\n' "$CLANG_VER" > "$OUT_DIR/clang-version.txt"
 printf '%s\n' "$ACTUAL_LLVM_COMMIT" > "$OUT_DIR/llvm-commit.txt"
 printf '%s\n' "$ACTUAL_MINGW_COMMIT" > "$OUT_DIR/mingw-commit.txt"
 printf '%s\n' "$RUST_TOOLCHAIN" > "$OUT_DIR/rust-toolchain.txt"
-printf '%s\n' "$SCCACHE_VERSION" > "$OUT_DIR/sccache-version.txt"
+printf '%s\n' "$SCCACHE_VER" > "$OUT_DIR/sccache-version.txt"
 if [[ "$HOST_PGO_MODE" == "use" ]]; then
     printf '%s\n' "ir-pgo" > "$OUT_DIR/host-pgo.txt"
 else

@@ -297,7 +297,7 @@ def collect_toolchain_licenses(
         for entry in sorted(toolchain_dir.iterdir()):
             if not entry.is_dir():
                 continue
-            if entry.name.startswith("clang_root_") or entry.name in ("sysroot-x86-64-v3", "sysroot-x86-64", "rustup"):
+            if entry.name == "clang_root" or entry.name.startswith("clang_root_") or entry.name in ("sysroot-x86-64-v3", "sysroot-x86-64", "rustup"):
                 dst = entry / "LICENSES-toolchain"
                 if dst.exists():
                     shutil.rmtree(dst)
