@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+from html.parser import HTMLParser
 import json
 import os
 import re
@@ -29,9 +30,69 @@ _SEMVER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _ENDPOINT_RE = re.compile(r"^repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\S+$")
 _FENCE_RE = re.compile(r"^(\s{0,3})(`{3,}|~{3,})")
 
-_HTML_SCRIPT_RE = re.compile(r"<script\b[^>]*>.*?</script>", re.IGNORECASE | re.DOTALL)
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-_HTML_STRIP_TAG_RE = re.compile(r"</?(?:a|details|summary)(?:\s+[^>]*)?>", re.IGNORECASE)
+_HTML_UNWRAP_TAGS = frozenset({"a", "details", "summary"})
+
+
+class _MarkdownHtmlSanitizer(HTMLParser):
+    """Strip <script> blocks, HTML comments, and wrapper tags without regex tag filters."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self.parts: list[str] = []
+        self.in_script = False
+
+    def _emit_start_raw(self) -> None:
+        raw = self.get_starttag_text() or ""
+        if "<script" in raw.lower():
+            self.parts.append(raw.replace("<", "&lt;"))
+        elif raw:
+            self.parts.append(raw)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lower = tag.lower()
+        if lower == "script":
+            self.in_script = True
+            return
+        if self.in_script or lower in _HTML_UNWRAP_TAGS:
+            return
+        self._emit_start_raw()
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lower = tag.lower()
+        if self.in_script or lower == "script" or lower in _HTML_UNWRAP_TAGS:
+            return
+        self._emit_start_raw()
+
+    def handle_endtag(self, tag: str) -> None:
+        lower = tag.lower()
+        if lower == "script":
+            self.in_script = False
+            return
+        if self.in_script or lower in _HTML_UNWRAP_TAGS:
+            return
+        self.parts.append(f"</{tag}>")
+
+    def handle_data(self, data: str) -> None:
+        if not self.in_script:
+            self.parts.append(data)
+
+    def handle_entityref(self, name: str) -> None:
+        if not self.in_script:
+            self.parts.append(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        if not self.in_script:
+            self.parts.append(f"&#{name};")
+
+    def handle_comment(self, data: str) -> None:
+        pass
+
+
+def _strip_untrusted_html(text: str) -> str:
+    parser = _MarkdownHtmlSanitizer()
+    parser.feed(text)
+    parser.close()
+    return "".join(parser.parts)
 
 _GH_PR_ISSUE_MD_LINK_RE = re.compile(
     r"\[((?:[^\[\]]|\[[^\[\]]*\])+)\]\("
@@ -163,9 +224,7 @@ def sanitize_external_markdown(text: str) -> str:
     if not text:
         return ""
     cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
-    cleaned = _HTML_SCRIPT_RE.sub("", cleaned)
-    cleaned = _HTML_COMMENT_RE.sub("", cleaned)
-    cleaned = _HTML_STRIP_TAG_RE.sub("", cleaned)
+    cleaned = _strip_untrusted_html(cleaned)
 
     out_lines: list[str] = []
     fence_char = ""
@@ -352,9 +411,7 @@ def describe_rust_nightly_relation(
 
 def _split_markdown_h2_sections(body: str) -> list[tuple[str, str]]:
     cleaned = body.replace("\r\n", "\n").replace("\r", "\n")
-    cleaned = _HTML_SCRIPT_RE.sub("", cleaned)
-    cleaned = _HTML_COMMENT_RE.sub("", cleaned)
-    cleaned = _HTML_STRIP_TAG_RE.sub("", cleaned)
+    cleaned = _strip_untrusted_html(cleaned)
     sections: list[tuple[str, str]] = []
     heading = ""
     buf: list[str] = []

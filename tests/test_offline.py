@@ -400,6 +400,27 @@ class ToolchainScriptsTests(unittest.TestCase):
         self.assertIn("`@bot`", section)
         self.assertIn("`#99`", section)
 
+        self.assertEqual(self.changelog.sanitize_external_markdown("<script>alert(1)</script >ok"), "ok")
+        self.assertEqual(
+            self.changelog.sanitize_external_markdown('<SCRIPT type="text/javascript">bad()</script\t\nfoo>ok'),
+            "ok",
+        )
+        self.assertEqual(self.changelog.sanitize_external_markdown("<script>unclosed payload"), "")
+        nested = self.changelog.sanitize_external_markdown("<scr<script>ipt>alert(1)</script>ok")
+        self.assertNotIn("<script", nested.lower())
+        self.assertEqual(self.changelog.sanitize_external_markdown("<!-- hidden -->hi<!-- bang --!>there"), "hithere")
+        self.assertEqual(
+            self.changelog.sanitize_external_markdown(
+                '<details open><summary>Title</summary><a href="https://example.com">link</a></details>'
+            ),
+            "Titlelink",
+        )
+        preserved = self.changelog.sanitize_external_markdown(
+            "See <https://github.com/org/repo/pull/42> and `Vec<Option<String>>`"
+        )
+        self.assertIn("`#42`", preserved)
+        self.assertIn("`Vec<Option<String>>`", preserved)
+
     def test_verify_toolchain_release_with_host_pgo_archive(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
