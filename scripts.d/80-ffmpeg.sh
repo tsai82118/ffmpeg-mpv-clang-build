@@ -1,6 +1,43 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Vulkan-Headers >= 1.4.370 removed VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME.
+# Align older FFmpeg stable tags (e.g. n9.1) with upstream commit 8538c6528448
+# (backported as d6350137979f on release/9.1) only when the installed Vulkan
+# headers omit the macro and hwcontext_vulkan.c still references it.
+python3 - "$SRC_DIR/libavutil/hwcontext_vulkan.c" "$PREFIX/include/vulkan" <<'PY_FFMPEG_VK_COMPAT'
+from pathlib import Path
+import re
+import sys
+
+src_file = Path(sys.argv[1])
+vk_inc = Path(sys.argv[2])
+if not src_file.is_file():
+    sys.exit(0)
+
+macro_defined = False
+for hdr_name in ("vulkan_beta.h", "vulkan_core.h"):
+    hdr = vk_inc / hdr_name
+    if hdr.is_file():
+        hdr_txt = hdr.read_text(encoding="utf-8", errors="replace")
+        if re.search(r"(?m)^\s*#\s*define\s+VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME\b", hdr_txt):
+            macro_defined = True
+            break
+
+if macro_defined:
+    sys.exit(0)
+
+text = src_file.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+updated, count = re.subn(
+    r"(\{\s*)VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME(\s*,\s*FF_VK_EXT_PORTABILITY_SUBSET\b)",
+    r'\1"VK_KHR_portability_subset"\2',
+    text,
+)
+if count > 0 and updated != text:
+    src_file.write_text(updated, encoding="utf-8", newline="\n")
+    print(f"[ffmpeg] Applied Vulkan-Headers >= 1.4.370 portability subset compat ({count} site) in {src_file}")
+PY_FFMPEG_VK_COMPAT
+
 cd "$BUILD_DIR"
 
 LICENSE_FLAGS=(--enable-gpl --enable-version3)

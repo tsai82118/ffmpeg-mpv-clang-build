@@ -1329,6 +1329,59 @@ class M1BuildEngineTests(unittest.TestCase):
                 meson_expr.read_text(encoding="utf-8"),
             )
 
+    def test_ffmpeg_vk_compat_patcher_in_80_ffmpeg(self) -> None:
+        ff_sh = (REPO_ROOT / "scripts.d" / "80-ffmpeg.sh").read_text(encoding="utf-8")
+        m = re.search(r"<<'PY_FFMPEG_VK_COMPAT'\n(.*?)\nPY_FFMPEG_VK_COMPAT\n", ff_sh, flags=re.S)
+        self.assertIsNotNone(m, "PY_FFMPEG_VK_COMPAT block missing in scripts.d/80-ffmpeg.sh")
+        patcher_src = m.group(1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            vk_new = tdir / "vk_new"
+            vk_new.mkdir()
+            (vk_new / "vulkan_beta.h").write_text("// no portability subset macro\n", encoding="utf-8", newline="\n")
+
+            # Case 1: Vulkan-Headers >= 1.4.370 + FFmpeg n9.1 macro entry (plus idempotency)
+            src_n91 = tdir / "hwcontext_n91.c"
+            src_n91.write_text(
+                "static const VulkanOptExtension optional_device_exts[] = {\n"
+                "    { VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME, FF_VK_EXT_PORTABILITY_SUBSET },\n"
+                "};\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            r1 = subprocess.run([sys.executable, "-c", patcher_src, str(src_n91), str(vk_new)], capture_output=True, text=True)
+            self.assertEqual(r1.returncode, 0, r1.stderr + r1.stdout)
+            once = src_n91.read_text(encoding="utf-8")
+            self.assertIn('{ "VK_KHR_portability_subset", FF_VK_EXT_PORTABILITY_SUBSET }', once)
+            self.assertNotIn("VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME", once)
+            r2 = subprocess.run([sys.executable, "-c", patcher_src, str(src_n91), str(vk_new)], capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+            self.assertEqual(src_n91.read_text(encoding="utf-8"), once)
+
+            # Case 2: FFmpeg master already uses string literal -> untouched no-op
+            src_master = tdir / "hwcontext_master.c"
+            master_txt = '    { "VK_KHR_portability_subset", FF_VK_EXT_PORTABILITY_SUBSET },\n'
+            src_master.write_text(master_txt, encoding="utf-8", newline="\n")
+            r3 = subprocess.run([sys.executable, "-c", patcher_src, str(src_master), str(vk_new)], capture_output=True, text=True)
+            self.assertEqual(r3.returncode, 0, r3.stderr + r3.stdout)
+            self.assertEqual(src_master.read_text(encoding="utf-8"), master_txt)
+
+            # Case 3: Older Vulkan-Headers <= 1.4.369 defines macro -> untouched no-op
+            vk_old = tdir / "vk_old"
+            vk_old.mkdir()
+            (vk_old / "vulkan_beta.h").write_text(
+                '#define VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME "VK_KHR_portability_subset"\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+            src_old = tdir / "hwcontext_old.c"
+            old_txt = "    { VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME, FF_VK_EXT_PORTABILITY_SUBSET },\n"
+            src_old.write_text(old_txt, encoding="utf-8", newline="\n")
+            r4 = subprocess.run([sys.executable, "-c", patcher_src, str(src_old), str(vk_old)], capture_output=True, text=True)
+            self.assertEqual(r4.returncode, 0, r4.stderr + r4.stdout)
+            self.assertEqual(src_old.read_text(encoding="utf-8"), old_txt)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
