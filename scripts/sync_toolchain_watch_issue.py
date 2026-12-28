@@ -173,6 +173,17 @@ def detect_pending_phase2_enhancements(repo_root: Path | None) -> list[dict[str,
                     "in the Clang resource directory. Verify both with the PGO link and Wine smoke tests."
                 ),
             })
+        if re.search(r'(?m)^\s*PROG="\$\{clang_root\}/bin/', bt_text):
+            pending.append({
+                "id": "relocatable-cross-wrappers",
+                "title": "Make `install_cross_wrappers` self-relocating (`SCRIPT_DIR`)",
+                "file": "scripts/build-toolchain.sh",
+                "details": (
+                    "Replace build-time `PROG=\"${clang_root}/bin/...\"` and `--sysroot ${sysroot}` paths in "
+                    "`install_cross_wrappers` with `SCRIPT_DIR`-relative lookups so `/opt/toolchain/clang_root/bin/` "
+                    "wrappers never embed `/tmp/toolchain-out` inside the container image."
+                ),
+            })
     dockerfile = repo_root / "docker" / "Dockerfile.toolchain"
     if dockerfile.is_file():
         df_text = _recipe_lines(dockerfile)
@@ -207,7 +218,7 @@ def _refresh_checklist(body: str, repo_root: Path | None) -> str:
         PHASE2_HEADER,
         "",
         "Merge the pending changes together before the next routine upgrade. Run `toolchain.yml` once "
-        "with `repackage_only=false` and `update_lockfile=true`. Verify the new image digest and "
+        "with `host_pgo=true`, `repackage_only=false`, and `update_lockfile=true`. Verify the new image digest and "
         "`definition_sha256` in `toolchain.lock.json`.",
         "",
     ]

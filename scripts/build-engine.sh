@@ -312,13 +312,33 @@ for pair in \
     "llvm-strings:${TARGET_ARCH}-strings" \
     "llvm-nm:${TARGET_ARCH}-nm" \
     "llvm-readelf:${TARGET_ARCH}-readelf" \
-    "llvm-rc:${TARGET_ARCH}-windres" \
     "llvm-addr2line:${TARGET_ARCH}-addr2line"; do
     ln -sfn "$CLANG_ROOT/bin/${pair%%:*}" "$BIN_DIR/${pair#*:}"
 done
 if [[ -x "$CLANG_ROOT/bin/${TARGET_ARCH}-widl" ]]; then
     ln -sfn "$CLANG_ROOT/bin/${TARGET_ARCH}-widl" "$BIN_DIR/${TARGET_ARCH}-widl"
 fi
+
+cat > "$BIN_DIR/${TARGET_ARCH}-rc-cpp" <<RCCPP_EOF
+#!/usr/bin/env bash
+exec "${CLANG_ROOT}/bin/clang" -target "${RUST_TARGET_TRIPLE}" --sysroot "${SYSROOT_DIR}" -isystem "${PREFIX}/include" -E -xc -DRC_INVOKED -Wno-unused-command-line-argument "\$@"
+RCCPP_EOF
+chmod 755 "$BIN_DIR/${TARGET_ARCH}-rc-cpp"
+
+cat > "$BIN_DIR/${TARGET_ARCH}-windres" <<WINDRES_EOF
+#!/usr/bin/env bash
+HAS_PREPROC=0
+for arg in "\$@"; do
+    case "\$arg" in
+        --preprocessor|--preprocessor=*|--version|-V|--help|-h) HAS_PREPROC=1; break ;;
+    esac
+done
+if [[ "\$HAS_PREPROC" -eq 1 ]]; then
+    exec -a "${BIN_DIR}/${TARGET_ARCH}-windres" "${CLANG_ROOT}/bin/llvm-rc" "\$@"
+fi
+exec -a "${BIN_DIR}/${TARGET_ARCH}-windres" "${CLANG_ROOT}/bin/llvm-rc" --preprocessor="${BIN_DIR}/${TARGET_ARCH}-rc-cpp" "\$@"
+WINDRES_EOF
+chmod 755 "$BIN_DIR/${TARGET_ARCH}-windres"
 
 PKGCONF_BIN="$(command -v pkgconf || command -v pkg-config || true)"
 if [[ -z "$PKGCONF_BIN" ]]; then
@@ -403,6 +423,7 @@ exec "\$PROG" \$LTO_FLAGS \$ARCH_FLAGS "\$@" \$FLAGS \$OPT_FLAGS \$CLANG_GC ${ex
 CC_EOF
     chmod 755 "$BIN_DIR/${TARGET_ARCH}-${compiler}"
 done
+ln -sfn "${TARGET_ARCH}-clang" "$BIN_DIR/${TARGET_ARCH}-cc"
 
 CMAKE_TOOLCHAIN_FILE="$WORK_DIR/toolchain-mingw64.cmake"
 cat > "$CMAKE_TOOLCHAIN_FILE" <<CMAKE_EOF

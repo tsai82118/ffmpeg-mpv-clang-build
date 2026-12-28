@@ -1,6 +1,13 @@
 name: Watch High-Signal Toolchain Updates
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - "docker/Dockerfile.toolchain"
+      - "scripts/build-toolchain.sh"
+      - "toolchain.lock.json"
   schedule:
     - cron: "0 3 * * 1"
   workflow_dispatch:

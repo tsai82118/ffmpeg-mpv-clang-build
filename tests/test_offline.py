@@ -180,6 +180,18 @@ class RepoPolicyTests(unittest.TestCase):
         self.assertIn("/usr/local/.ghcup", tc_text)
         tw_text = (REPO_ROOT / ".github" / "workflows" / "toolchain-watch.yml").read_text(encoding="utf-8")
         self.assertIn("build_diagnostics.py run toolchain-watch", tw_text)
+        if yaml is not None:
+            tw_doc = yaml.safe_load(tw_text)
+            tw_on = tw_doc.get("on") or tw_doc.get(True)
+            self.assertEqual(tw_on["push"]["branches"], ["main"])
+            for p in (
+                "docker/Dockerfile.toolchain",
+                "scripts/build-toolchain.sh",
+                "toolchain.lock.json",
+            ):
+                self.assertIn(p, tw_on["push"]["paths"])
+            self.assertIn("schedule", tw_on)
+            self.assertIn("workflow_dispatch", tw_on)
         add_idx = tc_text.index("git add -- toolchain.lock.json")
         diff_idx = tc_text.index("git diff --cached --quiet -- toolchain.lock.json")
         self.assertLess(add_idx, diff_idx, "git add must run before git diff --cached for lockfile bootstrap")
@@ -288,7 +300,38 @@ class RepoPolicyTests(unittest.TestCase):
         self.assertIn("sccache --version", df)
 
         sync_issue = load_module(SCRIPTS_DIR / "sync_toolchain_watch_issue.py", "sync_toolchain_watch_issue")
-        self.assertEqual(sync_issue.detect_pending_phase2_enhancements(REPO_ROOT), [])
+        self.assertEqual(
+            [item["id"] for item in sync_issue.detect_pending_phase2_enhancements(REPO_ROOT)],
+            ["relocatable-cross-wrappers"],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp)
+            (fake_root / "scripts").mkdir()
+            (fake_root / "docker").mkdir()
+            (fake_root / "scripts" / "build-toolchain.sh").write_text(
+                '-DCOMPILER_RT_BUILD_PROFILE=ON\nPROG="$SCRIPT_DIR/clang"\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+            (fake_root / "docker" / "Dockerfile.toolchain").write_text(
+                "RUN install -m 0755 /tmp/sccache /usr/local/bin/sccache\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            self.assertEqual(sync_issue.detect_pending_phase2_enhancements(fake_root), [])
+        rendered_issue = sync_issue.render_issue_body(
+            {"markdown_body": "body", "updates": []},
+            repo_root=REPO_ROOT,
+        )
+        self.assertIn(sync_issue.PHASE2_START, rendered_issue)
+        self.assertIn("install_cross_wrappers", rendered_issue)
+
+        engine_text = (SCRIPTS_DIR / "build-engine.sh").read_text(encoding="utf-8")
+        self.assertNotIn('"llvm-rc:${TARGET_ARCH}-windres"', engine_text)
+        self.assertIn("${TARGET_ARCH}-rc-cpp", engine_text)
+        self.assertIn('--preprocessor="${BIN_DIR}/${TARGET_ARCH}-rc-cpp"', engine_text)
+        self.assertIn('exec -a "${BIN_DIR}/${TARGET_ARCH}-windres" "${CLANG_ROOT}/bin/llvm-rc"', engine_text)
+        self.assertIn('ln -sfn "${TARGET_ARCH}-clang" "$BIN_DIR/${TARGET_ARCH}-cc"', engine_text)
 
 
 class ToolchainScriptsTests(unittest.TestCase):
