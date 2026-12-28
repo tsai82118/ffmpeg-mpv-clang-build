@@ -1,0 +1,894 @@
+name: Build Clang Toolchain Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      no_cache:
+        description: "Force rebuild without Docker layer cache"
+        type: boolean
+        default: false
+      repackage_only:
+        description: "Repackage existing ghcr.io :latest toolchain into downloadable .tar.zst Release assets without recompiling LLVM/sysroots"
+        type: boolean
+        default: false
+      track_upstream:
+        description: "Track latest upstream LLVM/MinGW-w64/Rust sources (set false to rebuild from toolchain.lock.json)"
+        type: boolean
+        default: true
+      host_pgo:
+        description: "Build Host LLVM/Clang with 2-stage IR PGO (split across jobs) and publish pre-trained host PGO archive"
+        type: boolean
+        default: true
+      update_lockfile:
+        description: "Commit updated toolchain.lock.json back to the target branch after a successful rebuild"
+        type: boolean
+        default: true
+      clang_version:
+        description: "Target Clang major version (e.g. 23, 24, or 'latest'); empty tracks toolchain.lock.json major or defaults to 23"
+        type: string
+        default: ""
+      llvm_ref:
+        description: "Optional explicit llvm-project branch, tag, or 40-char SHA (e.g. release/23.x, llvmorg-23.1.9, release/24.x)"
+        type: string
+        default: ""
+      mingw_ref:
+        description: "Optional mingw-w64 branch, tag, or 40-char SHA"
+        type: string
+        default: "master"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: toolchain-build
+  cancel-in-progress: false
+
+jobs:
+  resolve-inputs:
+    name: Resolve Pinned Toolchain Inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      repackage_only: ${{ steps.resolve.outputs.repackage_only }}
+      enable_host_pgo: ${{ steps.resolve.outputs.enable_host_pgo }}
+      clang_ver: ${{ steps.resolve.outputs.clang_ver }}
+      llvm_ref: ${{ steps.resolve.outputs.llvm_ref }}
+      llvm_commit: ${{ steps.resolve.outputs.llvm_commit }}
+      mingw_ref: ${{ steps.resolve.outputs.mingw_ref }}
+      mingw_commit: ${{ steps.resolve.outputs.mingw_commit }}
+      rust_toolchain: ${{ steps.resolve.outputs.rust_toolchain }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Validate inputs and resolve exact upstream commit SHAs
+        id: resolve
+        env:
+          INPUT_TRACK_UPSTREAM: ${{ inputs.track_upstream }}
+          INPUT_REPACKAGE_ONLY: ${{ inputs.repackage_only }}
+          INPUT_HOST_PGO: ${{ inputs.host_pgo }}
+          INPUT_CLANG_VERSION: ${{ inputs.clang_version }}
+          INPUT_LLVM_REF: ${{ inputs.llvm_ref }}
+          INPUT_MINGW_REF: ${{ inputs.mingw_ref }}
+        run: |
+          TRACK_UPSTREAM="${INPUT_TRACK_UPSTREAM:-true}"
+          REPACKAGE_ONLY="${INPUT_REPACKAGE_ONLY:-false}"
+          HOST_PGO="${INPUT_HOST_PGO:-true}"
+          python3 scripts/resolve_toolchain_inputs.py \
+            --track-upstream "$TRACK_UPSTREAM" \
+            --repackage-only "$REPACKAGE_ONLY" \
+            --host-pgo "$HOST_PGO" \
+            --clang-version "$INPUT_CLANG_VERSION" \
+            --llvm-ref "$INPUT_LLVM_REF" \
+            --mingw-ref "${INPUT_MINGW_REF:-master}" \
+            --lock "$GITHUB_WORKSPACE/toolchain.lock.json" \
+            --github-output "$GITHUB_OUTPUT" \
+            --json-out /tmp/resolved-toolchain-inputs.json
+          cat /tmp/resolved-toolchain-inputs.json
+
+  train-host-clang-pgo:
+    name: Train Host Clang IR PGO (Stage 1)
+    needs: [resolve-inputs]
+    if: ${{ needs.resolve-inputs.outputs.enable_host_pgo == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/share/boost
+          sudo docker image prune -af || true
+          df -h /
+
+      - name: Configure 6 GB swapfile
+        run: |
+          swapon --show || true
+          if [[ ! -f /swapfile-ci ]]; then
+            sudo fallocate -l 6G /swapfile-ci || sudo dd if=/dev/zero of=/swapfile-ci bs=1M count=6144 status=none
+            sudo chmod 600 /swapfile-ci
+            sudo mkswap /swapfile-ci
+            sudo swapon /swapfile-ci
+          fi
+          swapon --show
+          free -h
+
+      - name: Install host LLVM, profile runtime & MinGW build prerequisites
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bison flex gettext git mercurial subversion \
+            ninja-build cmake yasm nasm automake pkgconf libtool libtool-bin \
+            clang lld llvm libc++1 libc++abi1 libc++-dev libc++abi-dev \
+            libclang-rt-18-dev \
+            libgmp-dev libmpfr-dev libmpc-dev libgcrypt20-dev \
+            gperf ragel texinfo autopoint re2c asciidoc \
+            unzip p7zip-full zstd curl python3-pip python3-packaging \
+            python3-jinja2 python3-yaml python3-setuptools \
+            libmimalloc2.0 libmimalloc-dev ca-certificates
+          HOST_CLANG_MAJOR="$(clang --version | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -n1)"
+          if [[ "$HOST_CLANG_MAJOR" != "18" ]]; then
+            sudo apt-get install -y --no-install-recommends \
+              "libclang-rt-${HOST_CLANG_MAJOR}-dev" "llvm-${HOST_CLANG_MAJOR}"
+          fi
+          sudo ln -sf /bin/bash /bin/sh
+          git config --global user.name "ci-builder"
+          git config --global user.email "ci@local"
+          git config --global advice.detachedHead false
+
+      - name: Build Stage 1 instrumented LLVM/Clang and collect IR PGO profile
+        env:
+          CLANG_VER: ${{ needs.resolve-inputs.outputs.clang_ver }}
+          LLVM_COMMIT: ${{ needs.resolve-inputs.outputs.llvm_commit }}
+          MINGW_COMMIT: ${{ needs.resolve-inputs.outputs.mingw_commit }}
+        run: |
+          export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
+          mkdir -p /tmp/host-pgo
+          bash scripts/build-toolchain.sh \
+            --out-dir /tmp/toolchain-pgo-stage1 \
+            --work-dir /tmp/toolchain-pgo-work \
+            --clang-version "$CLANG_VER" \
+            --llvm-ref "$LLVM_COMMIT" \
+            --mingw-ref "$MINGW_COMMIT" \
+            --host-pgo-mode train \
+            --host-pgo-out /tmp/host-pgo/clang-host-pgo.profdata
+          df -h /
+
+      - name: Compress and checksum Host Clang IR PGO artifact
+        run: |
+          cd /tmp/host-pgo
+          if [[ ! -s clang-host-pgo.profdata || ! -s host-clang-pgo-metadata.json ]]; then
+            echo "ERROR: Missing Stage 1 Host Clang PGO output files." >&2
+            exit 1
+          fi
+          zstd -T0 -15 clang-host-pgo.profdata -o clang-host-pgo.profdata.zst
+          rm -f clang-host-pgo.profdata
+          sha256sum clang-host-pgo.profdata.zst host-clang-pgo-metadata.json > SHA256SUMS-host-pgo.txt
+          cat SHA256SUMS-host-pgo.txt
+          ls -lh /tmp/host-pgo
+
+      - name: Upload Host Clang IR PGO profile artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: host-clang-pgo
+          path: |
+            /tmp/host-pgo/clang-host-pgo.profdata.zst
+            /tmp/host-pgo/host-clang-pgo-metadata.json
+            /tmp/host-pgo/SHA256SUMS-host-pgo.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  build-toolchain:
+    name: Build LLVM/Clang (Stage 2) + Dual Sysroot + Rust + sccache Image
+    needs: [resolve-inputs, train-host-clang-pgo]
+    if: ${{ !failure() && !cancelled() && needs.resolve-inputs.result == 'success' && (needs.train-host-clang-pgo.result == 'success' || needs.train-host-clang-pgo.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/share/boost
+          sudo docker image prune -af || true
+          df -h /
+
+      - name: Configure 6 GB swapfile
+        if: ${{ needs.resolve-inputs.outputs.repackage_only != 'true' }}
+        run: |
+          swapon --show || true
+          if [[ ! -f /swapfile-ci ]]; then
+            sudo fallocate -l 6G /swapfile-ci || sudo dd if=/dev/zero of=/swapfile-ci bs=1M count=6144 status=none
+            sudo chmod 600 /swapfile-ci
+            sudo mkswap /swapfile-ci
+            sudo swapon /swapfile-ci
+          fi
+          swapon --show
+          free -h
+
+      - name: Install host LLVM & MinGW build prerequisites
+        if: ${{ needs.resolve-inputs.outputs.repackage_only != 'true' }}
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bison flex gettext git mercurial subversion \
+            ninja-build cmake yasm nasm automake pkgconf libtool libtool-bin \
+            clang lld libc++1 libc++abi1 libc++-dev libc++abi-dev \
+            libgmp-dev libmpfr-dev libmpc-dev libgcrypt20-dev \
+            gperf ragel texinfo autopoint re2c asciidoc \
+            unzip p7zip-full zstd curl python3-pip python3-packaging \
+            python3-jinja2 python3-yaml python3-setuptools \
+            libmimalloc2.0 libmimalloc-dev ca-certificates
+          python3 -m pip install --user --no-cache-dir --break-system-packages \
+            "meson>=1.3.0" mako jsonschema packaging
+          sudo ln -sf /bin/bash /bin/sh
+          git config --global user.name "ci-builder"
+          git config --global user.email "ci@local"
+          git config --global advice.detachedHead false
+
+      - name: Download Stage 1 Host Clang IR PGO profile
+        if: ${{ needs.resolve-inputs.outputs.enable_host_pgo == 'true' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: host-clang-pgo
+          path: /tmp/host-pgo
+
+      - name: Verify and decompress Host Clang IR PGO profile
+        if: ${{ needs.resolve-inputs.outputs.enable_host_pgo == 'true' }}
+        run: |
+          cd /tmp/host-pgo
+          sha256sum -c SHA256SUMS-host-pgo.txt
+          zstd -d -f clang-host-pgo.profdata.zst -o clang-host-pgo.profdata
+          if [[ ! -s clang-host-pgo.profdata ]]; then
+            echo "ERROR: Decompressed clang-host-pgo.profdata is empty." >&2
+            exit 1
+          fi
+          ls -lh /tmp/host-pgo
+
+      - name: Build Clang + dual MinGW-w64 sysroots (x86-64-v3 then x86-64) + Rust + sccache
+        if: ${{ needs.resolve-inputs.outputs.repackage_only != 'true' }}
+        env:
+          TRACK_UPSTREAM: ${{ inputs.track_upstream }}
+          ENABLE_HOST_PGO: ${{ needs.resolve-inputs.outputs.enable_host_pgo }}
+          CLANG_VER: ${{ needs.resolve-inputs.outputs.clang_ver }}
+          LLVM_COMMIT: ${{ needs.resolve-inputs.outputs.llvm_commit }}
+          MINGW_COMMIT: ${{ needs.resolve-inputs.outputs.mingw_commit }}
+        run: |
+          export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
+          BUILD_ARGS=(
+            --out-dir /tmp/toolchain-out
+            --work-dir /tmp/toolchain-work
+          )
+          if [[ "$TRACK_UPSTREAM" == "false" ]]; then
+            BUILD_ARGS+=(--use-lock "$GITHUB_WORKSPACE/toolchain.lock.json")
+          else
+            BUILD_ARGS+=(
+              --track-upstream
+              --clang-version "$CLANG_VER"
+              --llvm-ref "$LLVM_COMMIT"
+              --mingw-ref "$MINGW_COMMIT"
+            )
+          fi
+          if [[ "$ENABLE_HOST_PGO" == "true" ]]; then
+            BUILD_ARGS+=(
+              --host-pgo-mode use
+              --host-pgo-profdata /tmp/host-pgo/clang-host-pgo.profdata
+            )
+          fi
+          bash scripts/build-toolchain.sh "${BUILD_ARGS[@]}"
+          df -h /
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract existing GHCR :latest toolchain (repackage_only)
+        id: repackage
+        if: ${{ needs.resolve-inputs.outputs.repackage_only == 'true' }}
+        env:
+          GH_REPOSITORY: ${{ github.repository }}
+        run: |
+          REPO_LOWER="$(printf '%s' "$GH_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/${REPO_LOWER}/toolchain:latest"
+          echo "Pulling existing toolchain image: $IMAGE"
+          docker pull "$IMAGE"
+          IMAGE_INSPECT="$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE")"
+          IMAGE_DIGEST=""
+          if [[ "$IMAGE_INSPECT" =~ (sha256:[0-9a-f]{64}) ]]; then
+            IMAGE_DIGEST="${BASH_REMATCH[1]}"
+          fi
+          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "ERROR: Could not resolve immutable digest for pulled toolchain image: $IMAGE" >&2
+            exit 1
+          fi
+          printf 'digest=%s\n' "$IMAGE_DIGEST" >> "$GITHUB_OUTPUT"
+          echo "Pinned repackage source image digest: $IMAGE_DIGEST"
+          rm -rf /tmp/toolchain-out
+          mkdir -p /tmp/toolchain-out
+          cid="$(docker create "$IMAGE")"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          docker cp "${cid}:/opt/toolchain/." /tmp/toolchain-out/
+          docker rm -f "$cid"
+          CLANG_VER="$(tr -d '[:space:]' < /tmp/toolchain-out/clang-version.txt)"
+          if [[ ! "$CLANG_VER" =~ ^[0-9]{1,3}$ ]]; then
+            echo "ERROR: Invalid clang-version.txt metadata: $CLANG_VER" >&2
+            exit 2
+          fi
+          CLANG_BIN="/tmp/toolchain-out/clang_root_${CLANG_VER}/bin"
+          python3 -c '
+          import os, re, sys
+          clang_ver = sys.argv[1]
+          bin_dir = sys.argv[2]
+          if os.path.isdir(bin_dir):
+              prefixes = (f"/opt/toolchain/clang_root_{clang_ver}/", f"/tmp/toolchain-out/clang_root_{clang_ver}/")
+              fixed = 0
+              for name in os.listdir(bin_dir):
+                  p = os.path.join(bin_dir, name)
+                  if not os.path.islink(p):
+                      continue
+                  target = os.readlink(p)
+                  if target.startswith("/"):
+                      rel_inside = None
+                      for pref in prefixes:
+                          if target.startswith(pref):
+                              rel_inside = target[len(pref):]
+                              break
+                      if rel_inside is not None:
+                          new_target = os.path.relpath(os.path.join(os.path.dirname(bin_dir), rel_inside), bin_dir)
+                          os.unlink(p)
+                          os.symlink(new_target, p)
+                          fixed += 1
+              print(f"Relocated {fixed} absolute symlinks in {bin_dir}")
+              new_clang_root = os.path.abspath(os.path.dirname(bin_dir))
+              sysroot_base = os.path.abspath(os.path.join(new_clang_root, ".."))
+              clang_root_re = re.compile(r"(?:/[^\s\"\x27:;=,()`<>|&/]+)*/clang_root[^/\s\"\x27:;=,()`<>|&*]*(?=$|[\s\"\x27/:;,=()`<>|&])")
+              mingw_re = re.compile(r"(?:/[^\s\"\x27:;=,()`<>|&/]+)*/(?:x86_64-w64-mingw32|sysroot-x86-64(?:-v3)?)(?=$|[\s\"\x27/:;,=()`<>|&])")
+              fixed_wrappers = 0
+              for name in sorted(os.listdir(bin_dir)):
+                  p = os.path.join(bin_dir, name)
+                  if os.path.islink(p) or not os.path.isfile(p):
+                      continue
+                  st = os.stat(p)
+                  if os.name == "posix" and not st.st_mode & 0o111:
+                      continue
+                  with open(p, "rb") as fh:
+                      data = fh.read()
+                  if data.startswith(b"\x7fELF") or not data.startswith(b"#!"):
+                      continue
+                  try:
+                      text = data.decode("utf-8")
+                  except UnicodeDecodeError:
+                      continue
+                  new_text = clang_root_re.sub(lambda m: new_clang_root, text)
+                  def _mingw_repl(m, _base=sysroot_base):
+                      matched = m.group(0)
+                      if matched == "/usr" or matched.startswith("/usr/"):
+                          return matched
+                      return os.path.join(_base, os.path.basename(matched))
+                  new_text = mingw_re.sub(_mingw_repl, new_text)
+                  if new_text != text:
+                      with open(p, "wb") as fh:
+                          fh.write(new_text.encode("utf-8"))
+                      os.chmod(p, st.st_mode & 0o7777)
+                      fixed_wrappers += 1
+              print(f"Relocated {fixed_wrappers} text wrapper(s) in {bin_dir}")
+          ' "$CLANG_VER" "$CLANG_BIN"
+          HOST_CLANG="$CLANG_BIN/clang"
+          CROSS_CLANG="$CLANG_BIN/x86_64-w64-mingw32-clang"
+          if [[ ! -x "$HOST_CLANG" || ! -x "$CROSS_CLANG" ]]; then
+            echo "ERROR: Missing extracted host or MinGW cross Clang executable." >&2
+            exit 1
+          fi
+          for compiler in "$HOST_CLANG" "$CROSS_CLANG"; do
+            if ! CCACHE_DISABLE=1 "$compiler" --version 2>&1 | python3 -c '
+          import re, sys
+          text = sys.stdin.read()
+          m = re.search(r"\bclang version\s+(\d+)", text)
+          if not m or m.group(1) != sys.argv[1]:
+              print(f"ERROR: Clang version mismatch for {sys.argv[1]}:\n{text[:400]}", file=sys.stderr)
+              raise SystemExit(1)
+          ' "$CLANG_VER"; then
+              echo "ERROR: Failed to validate $compiler version." >&2
+              exit 1
+            fi
+          done
+          ls -lh /tmp/toolchain-out
+
+      - name: Compute image metadata
+        id: meta
+        env:
+          GH_REPOSITORY: ${{ github.repository }}
+          ENABLE_HOST_PGO: ${{ needs.resolve-inputs.outputs.enable_host_pgo }}
+        run: |
+          CLANG_VER="$(tr -d '[:space:]' < /tmp/toolchain-out/clang-version.txt)"
+          if [[ ! "$CLANG_VER" =~ ^[0-9]{1,3}$ ]]; then
+            echo "ERROR: Invalid clang-version.txt metadata: $CLANG_VER" >&2
+            exit 2
+          fi
+          REPO_LOWER="$(printf '%s' "$GH_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          DATE_TAG="$(date -u +%Y%m%d)"
+          BUILT_UTC=""
+          MINGW_COMMIT=""
+          TOOLCHAIN_BUILDER=""
+          LLVM_COMMIT=""
+          RUST_TOOLCHAIN=""
+          CLANG_FULL_VERSION=""
+          SCCACHE_VERSION=""
+          HOST_PGO_FLAG="false"
+          [[ -f /tmp/toolchain-out/built-utc.txt ]] && BUILT_UTC="$(tr -d '[:space:]' < /tmp/toolchain-out/built-utc.txt)"
+          [[ -f /tmp/toolchain-out/mingw-commit.txt ]] && MINGW_COMMIT="$(tr -d '[:space:]' < /tmp/toolchain-out/mingw-commit.txt)"
+          [[ -f /tmp/toolchain-out/toolchain-builder.txt ]] && TOOLCHAIN_BUILDER="$(tr -d '[:space:]' < /tmp/toolchain-out/toolchain-builder.txt)"
+          [[ -f /tmp/toolchain-out/llvm-commit.txt ]] && LLVM_COMMIT="$(tr -d '[:space:]' < /tmp/toolchain-out/llvm-commit.txt)"
+          [[ -f /tmp/toolchain-out/rust-toolchain.txt ]] && RUST_TOOLCHAIN="$(tr -d '[:space:]' < /tmp/toolchain-out/rust-toolchain.txt)"
+          [[ -f /tmp/toolchain-out/clang-full-version.txt ]] && CLANG_FULL_VERSION="$(tr -d '[:space:]' < /tmp/toolchain-out/clang-full-version.txt)"
+          [[ -f /tmp/toolchain-out/sccache-version.txt ]] && SCCACHE_VERSION="$(tr -d '[:space:]' < /tmp/toolchain-out/sccache-version.txt)"
+          if [[ -f /tmp/toolchain-out/host-pgo.txt ]]; then
+            [[ "$(tr -d '[:space:]' < /tmp/toolchain-out/host-pgo.txt)" == "ir-pgo" ]] && HOST_PGO_FLAG="true"
+          elif [[ "$ENABLE_HOST_PGO" == "true" ]]; then
+            HOST_PGO_FLAG="true"
+          fi
+          if [[ -z "$CLANG_FULL_VERSION" ]]; then
+            CLANG_FULL_VERSION="$(/tmp/toolchain-out/clang_root_${CLANG_VER}/bin/clang --version | python3 -c '
+          import re, sys
+          m = re.search(r"\bclang version\s+(\d+\.\d+\.\d+)", sys.stdin.read())
+          if not m:
+              raise SystemExit("ERROR: Could not determine extracted Clang full version")
+          print(m.group(1))
+          ')"
+          fi
+          if [[ ! "$CLANG_FULL_VERSION" =~ ^${CLANG_VER}\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: Clang full version metadata does not match major ${CLANG_VER}: ${CLANG_FULL_VERSION}" >&2
+            exit 2
+          fi
+          EXPORT_CLANG_VER="$CLANG_VER" \
+          EXPORT_IMAGE_NAME="ghcr.io/${REPO_LOWER}/toolchain" \
+          EXPORT_DATE_TAG="$DATE_TAG" \
+          EXPORT_BUILT_UTC="$BUILT_UTC" \
+          EXPORT_MINGW_COMMIT="$MINGW_COMMIT" \
+          EXPORT_TOOLCHAIN_BUILDER="$TOOLCHAIN_BUILDER" \
+          EXPORT_LLVM_COMMIT="$LLVM_COMMIT" \
+          EXPORT_RUST_TOOLCHAIN="$RUST_TOOLCHAIN" \
+          EXPORT_CLANG_FULL_VERSION="$CLANG_FULL_VERSION" \
+          EXPORT_SCCACHE_VERSION="$SCCACHE_VERSION" \
+          EXPORT_HOST_PGO="$HOST_PGO_FLAG" \
+          python3 - <<'PY_META_OUT'
+          import os, sys
+
+          out_path = os.environ["GITHUB_OUTPUT"]
+          pairs = {
+              "clang_ver": os.environ["EXPORT_CLANG_VER"],
+              "image_name": os.environ["EXPORT_IMAGE_NAME"],
+              "date_tag": os.environ["EXPORT_DATE_TAG"],
+              "built_utc": os.environ["EXPORT_BUILT_UTC"],
+              "mingw_commit": os.environ["EXPORT_MINGW_COMMIT"],
+              "toolchain_builder": os.environ["EXPORT_TOOLCHAIN_BUILDER"],
+              "llvm_commit": os.environ["EXPORT_LLVM_COMMIT"],
+              "rust_toolchain": os.environ["EXPORT_RUST_TOOLCHAIN"],
+              "clang_full_version": os.environ["EXPORT_CLANG_FULL_VERSION"],
+              "sccache_version": os.environ["EXPORT_SCCACHE_VERSION"],
+              "host_pgo": os.environ["EXPORT_HOST_PGO"],
+          }
+          for k, v in pairs.items():
+              if "\n" in v or "\r" in v:
+                  print(f"ERROR: Multiline value rejected for output {k}", file=sys.stderr)
+                  sys.exit(2)
+          with open(out_path, "a", encoding="utf-8") as fh:
+              for k, v in pairs.items():
+                  fh.write(f"{k}={v}\n")
+          PY_META_OUT
+
+      - name: Set up Docker Buildx
+        if: ${{ needs.resolve-inputs.outputs.repackage_only != 'true' }}
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build and push toolchain Docker image
+        if: ${{ needs.resolve-inputs.outputs.repackage_only != 'true' }}
+        id: image-push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile.toolchain
+          build-contexts: |
+            toolchain=/tmp/toolchain-out
+          push: true
+          no-cache: ${{ inputs.no_cache == true }}
+          tags: |
+            ${{ steps.meta.outputs.image_name }}:latest
+            ${{ steps.meta.outputs.image_name }}:llvm${{ steps.meta.outputs.clang_ver }}
+            ${{ steps.meta.outputs.image_name }}:llvm${{ steps.meta.outputs.clang_ver }}-${{ steps.meta.outputs.date_tag }}
+
+      - name: Generate complete updated toolchain.lock.json
+        if: ${{ needs.resolve-inputs.outputs.repackage_only != 'true' }}
+        env:
+          IMAGE_REPO: ${{ steps.meta.outputs.image_name }}
+          IMAGE_DIGEST: ${{ steps.image-push.outputs.digest }}
+          CLANG_VER: ${{ steps.meta.outputs.clang_ver }}
+          CLANG_FULL_VERSION: ${{ steps.meta.outputs.clang_full_version }}
+          LLVM_COMMIT: ${{ steps.meta.outputs.llvm_commit }}
+          MINGW_COMMIT: ${{ steps.meta.outputs.mingw_commit }}
+          RUST_TOOLCHAIN: ${{ steps.meta.outputs.rust_toolchain }}
+          TOOLCHAIN_BUILDER: ${{ steps.meta.outputs.toolchain_builder }}
+          HOST_PGO: ${{ steps.meta.outputs.host_pgo }}
+          SCCACHE_VERSION: ${{ steps.meta.outputs.sccache_version }}
+        run: |
+          python3 scripts/update_toolchain_lock.py \
+            --lock toolchain.lock.json \
+            --out /tmp/toolchain-lock-updated.json \
+            --repo-root . \
+            --image-repo "$IMAGE_REPO" \
+            --image-digest "$IMAGE_DIGEST" \
+            --clang-version "$CLANG_VER" \
+            --clang-full-version "$CLANG_FULL_VERSION" \
+            --llvm-commit "$LLVM_COMMIT" \
+            --mingw-commit "$MINGW_COMMIT" \
+            --rust-toolchain "$RUST_TOOLCHAIN" \
+            --toolchain-builder "$TOOLCHAIN_BUILDER" \
+            --host-pgo "$HOST_PGO" \
+            --sccache-version "$SCCACHE_VERSION" \
+            --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload updated toolchain lockfile
+        if: ${{ needs.resolve-inputs.outputs.repackage_only != 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: toolchain-lock-updated
+          path: /tmp/toolchain-lock-updated.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Package redistributable toolchain .tar.zst archives
+        env:
+          CLANG_VER: ${{ steps.meta.outputs.clang_ver }}
+          DATE_TAG: ${{ steps.meta.outputs.date_tag }}
+          BUILT_UTC: ${{ steps.meta.outputs.built_utc }}
+          MINGW_COMMIT: ${{ steps.meta.outputs.mingw_commit }}
+          TOOLCHAIN_BUILDER: ${{ steps.meta.outputs.toolchain_builder }}
+          LLVM_COMMIT: ${{ steps.meta.outputs.llvm_commit }}
+          RUST_TOOLCHAIN: ${{ steps.meta.outputs.rust_toolchain }}
+          CLANG_FULL_VERSION: ${{ steps.meta.outputs.clang_full_version }}
+          SCCACHE_VERSION: ${{ steps.meta.outputs.sccache_version }}
+          HOST_PGO: ${{ steps.meta.outputs.host_pgo }}
+          ENABLE_HOST_PGO: ${{ needs.resolve-inputs.outputs.enable_host_pgo }}
+          IMAGE_NAME: ${{ steps.meta.outputs.image_name }}
+          IMAGE_DIGEST: ${{ steps.image-push.outputs.digest || steps.repackage.outputs.digest }}
+          GH_REPOSITORY: ${{ github.repository }}
+          REPACKAGE_ONLY: ${{ needs.resolve-inputs.outputs.repackage_only }}
+        run: |
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends zstd
+          fi
+          OUT="/tmp/toolchain-out"
+          DIST="/tmp/toolchain-dist"
+          rm -rf "$DIST"
+          mkdir -p "$DIST"
+
+          python3 scripts/bundle_toolchain_licenses.py \
+            --toolchain-dir "$OUT" \
+            --work-dir /tmp/toolchain-work \
+            --fetch-upstream \
+            --embed-into-subdirs \
+            --strict
+          cp -f "$OUT/LICENSES/TOOLCHAIN_LICENSES.md" "$DIST/TOOLCHAIN_LICENSES.md"
+
+          tar -I "zstd -T0 -15" -cf "$DIST/toolchain-llvm${CLANG_VER}-host.tar.zst" -C "$OUT/clang_root_${CLANG_VER}" .
+          tar -I "zstd -T0 -15" -cf "$DIST/toolchain-llvm${CLANG_VER}-sysroot-x86-64-v3.tar.zst" -C "$OUT/sysroot-x86-64-v3" .
+          tar -I "zstd -T0 -15" -cf "$DIST/toolchain-llvm${CLANG_VER}-sysroot-x86-64.tar.zst" -C "$OUT/sysroot-x86-64" .
+          tar -I "zstd -T0 -15" -cf "$DIST/toolchain-llvm${CLANG_VER}-rustup.tar.zst" -C "$OUT/rustup" .
+          tar -I "zstd -T0 -15" -cf "$DIST/toolchain-llvm${CLANG_VER}-licenses.tar.zst" -C "$OUT/LICENSES" .
+
+          if [[ "$ENABLE_HOST_PGO" == "true" ]]; then
+            PGO_STAGE="/tmp/host-pgo-stage"
+            rm -rf "$PGO_STAGE"
+            mkdir -p "$PGO_STAGE"
+            cp -f /tmp/host-pgo/clang-host-pgo.profdata "$PGO_STAGE/clang-host-pgo.profdata"
+            cp -f /tmp/host-pgo/host-clang-pgo-metadata.json "$PGO_STAGE/host-clang-pgo-metadata.json"
+            cp -a "$OUT/LICENSES" "$PGO_STAGE/LICENSES-toolchain"
+            tar -I "zstd -T0 -15" -cf "$DIST/toolchain-llvm${CLANG_VER}-host-pgo.tar.zst" -C "$PGO_STAGE" .
+          fi
+
+          MAX_BYTES=$((1900 * 1024 * 1024))
+          for f in "$DIST"/*.tar.zst; do
+            SZ="$(stat -c%s "$f")"
+            echo "$(basename "$f"): $((SZ / 1024 / 1024)) MiB (${SZ} bytes)"
+            if [[ "$SZ" -gt "$MAX_BYTES" ]]; then
+              echo "ERROR: Archive $(basename "$f") exceeds 1900 MiB GitHub Release asset safety cap ($SZ > $MAX_BYTES)" >&2
+              exit 1
+            fi
+          done
+
+          (cd "$DIST" && sha256sum *.tar.zst > SHA256SUMS-toolchain.txt)
+
+          python3 -c '
+          import hashlib, json, os, sys
+          dist, clang_ver, date_tag, built_utc, image_name, repo, llvm_commit, rust_toolchain, image_digest, clang_full_version, mingw_commit, toolchain_builder, sccache_version, host_pgo = sys.argv[1:15]
+          archives = {}
+          for name in sorted(os.listdir(dist)):
+              if not name.endswith(".tar.zst"):
+                  continue
+              p = os.path.join(dist, name)
+              h = hashlib.sha256()
+              with open(p, "rb") as fh:
+                  for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                      h.update(chunk)
+              archives[name] = {
+                  "size_bytes": os.path.getsize(p),
+                  "sha256": h.hexdigest(),
+              }
+          meta = {
+              "repository": repo,
+              "clang_version": clang_ver,
+              "date_tag": date_tag,
+              "built_utc": built_utc,
+              "llvm_commit": llvm_commit,
+              "mingw_commit": mingw_commit,
+              "rust_toolchain": rust_toolchain,
+              "clang_full_version": clang_full_version,
+              "toolchain_builder": toolchain_builder or "standalone-mit",
+              "sccache_version": sccache_version,
+              "host_pgo": host_pgo == "true",
+              "image_digest": image_digest,
+              "ghcr_image": f"{image_name}:llvm{clang_ver}-{date_tag}",
+              "ghcr_latest": f"{image_name}:latest",
+              "host_requirement": "Ubuntu 24.04+ x86_64 (glibc >= 2.39)",
+              "archives": archives,
+          }
+          with open(os.path.join(dist, "toolchain-metadata.json"), "w", encoding="utf-8") as fh:
+              json.dump(meta, fh, indent=2)
+              fh.write("\n")
+          ' "$DIST" "$CLANG_VER" "$DATE_TAG" "$BUILT_UTC" "$IMAGE_NAME" "$GH_REPOSITORY" "$LLVM_COMMIT" "$RUST_TOOLCHAIN" "$IMAGE_DIGEST" "$CLANG_FULL_VERSION" "$MINGW_COMMIT" "$TOOLCHAIN_BUILDER" "$SCCACHE_VERSION" "$HOST_PGO"
+
+          for archive in "$DIST"/*.tar.zst; do
+            if [[ ! -s "$archive" ]]; then
+              echo "ERROR: Missing or empty toolchain archive: $archive" >&2
+              exit 1
+            fi
+            tar --zstd -tf "$archive" >/dev/null
+          done
+          for required in "$DIST/TOOLCHAIN_LICENSES.md" "$DIST/toolchain-metadata.json" "$DIST/SHA256SUMS-toolchain.txt"; do
+            if [[ ! -s "$required" ]]; then
+              echo "ERROR: Missing or empty required toolchain asset: $required" >&2
+              exit 1
+            fi
+          done
+          (cd "$DIST" && sha256sum -c SHA256SUMS-toolchain.txt)
+          python3 - "$DIST/toolchain-metadata.json" <<'PY_CHECK_META'
+          import json, os, sys
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              metadata = json.load(fh)
+          required = ["clang_version", "clang_full_version"]
+          if os.environ.get("REPACKAGE_ONLY") != "true":
+              required.extend(("llvm_commit", "mingw_commit", "rust_toolchain", "sccache_version"))
+          for key in required:
+              if not metadata.get(key):
+                  raise SystemExit(f"Toolchain metadata is missing {key}")
+          PY_CHECK_META
+          ls -lh "$DIST"
+
+      - name: Publish prebuilt toolchain release (toolchain-latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLANG_VER: ${{ steps.meta.outputs.clang_ver }}
+          DATE_TAG: ${{ steps.meta.outputs.date_tag }}
+          BUILT_UTC: ${{ steps.meta.outputs.built_utc }}
+          MINGW_COMMIT: ${{ steps.meta.outputs.mingw_commit }}
+          TOOLCHAIN_BUILDER: ${{ steps.meta.outputs.toolchain_builder }}
+          SCCACHE_VERSION: ${{ steps.meta.outputs.sccache_version }}
+          HOST_PGO: ${{ steps.meta.outputs.host_pgo }}
+          ENABLE_HOST_PGO: ${{ needs.resolve-inputs.outputs.enable_host_pgo }}
+          IMAGE_NAME: ${{ steps.meta.outputs.image_name }}
+          IMAGE_DIGEST: ${{ steps.image-push.outputs.digest || steps.repackage.outputs.digest }}
+          GH_SHA: ${{ github.sha }}
+          GH_REPOSITORY: ${{ github.repository }}
+        run: |
+          DIST="/tmp/toolchain-dist"
+          VERIFY_ARGS=(
+            verify-manifest
+            --sums-file "$DIST/SHA256SUMS-toolchain.txt"
+            --metadata-file "$DIST/toolchain-metadata.json"
+            --repo "$GH_REPOSITORY"
+            --expected-clang-ver "$CLANG_VER"
+            --require-archive "toolchain-llvm${CLANG_VER}-host.tar.zst"
+            --require-archive "toolchain-llvm${CLANG_VER}-sysroot-x86-64-v3.tar.zst"
+            --require-archive "toolchain-llvm${CLANG_VER}-sysroot-x86-64.tar.zst"
+            --require-archive "toolchain-llvm${CLANG_VER}-rustup.tar.zst"
+            --require-archive "toolchain-llvm${CLANG_VER}-licenses.tar.zst"
+          )
+          if [[ "$ENABLE_HOST_PGO" == "true" ]]; then
+            VERIFY_ARGS+=(--require-archive "toolchain-llvm${CLANG_VER}-host-pgo.tar.zst")
+          fi
+          python3 scripts/verify_toolchain_release.py "${VERIFY_ARGS[@]}"
+
+          {
+            printf '%s\n' "## Prebuilt LLVM/Clang ${CLANG_VER} + Dual MinGW-w64 Sysroots + Rust + sccache Toolchain"
+            printf '\n'
+            printf '%s\n' '### 繁體中文簡明說明 (zh-TW)'
+            printf '%s\n' "- **用途：** 預編譯好的 LLVM/Clang ${CLANG_VER}（Host IR PGO: \`${HOST_PGO}\`）+ 雙架構 MinGW-w64 sysroot（\`x86-64-v3\` 與 \`x86-64\`，含 \`GUARD_CF\` 與預編 \`libclang_rt.profile\`）+ Rust / \`cargo-c\` / \`sccache ${SCCACHE_VERSION}\` \`.tar.zst\` 散佈包與 GHCR 容器影像，供 Google Colab、Kaggle、GitHub Actions 或 WSL2 直接下載解壓。"
+            printf '%s\n' '- **主機需求：** Ubuntu 24.04 LTS x86_64 以上（`glibc >= 2.39`）；快速下載：`bash scripts/fetch-toolchain.sh --arch x86-64-v3 --out-dir /opt/toolchain`（加 `--with-host-pgo` 一併取得 Host Clang IR PGO `.profdata`）。'
+            printf '%s\n' '- **授權邊界：** 工具鏈維持各自上游授權（LLVM `Apache-2.0 WITH LLVM-exception`、MinGW-w64 `ZPL-2.1`/MIT、Rust `MIT OR Apache-2.0`、`cargo-c` `MIT`、`sccache` `Apache-2.0`、`cppwinrt` `MIT`、`windows-rs` `Apache-2.0`），**不因本專案散佈而重授權為 MIT 或 GPL-3.0**；完整授權與 NOTICE 已內嵌於各壓縮包 `LICENSES-toolchain/` 及 `TOOLCHAIN_LICENSES.md`。'
+            printf '\n'
+            printf '%s\n' '---'
+            printf '\n'
+            printf -- '- **Clang Version:** `LLVM/Clang %s`\n' "$CLANG_VER"
+            printf -- '- **Built UTC:** `%s`\n' "$BUILT_UTC"
+            printf -- '- **Builder Commit:** `%s`\n' "$GH_SHA"
+            printf -- '- **Toolchain Builder:** `%s`\n' "${TOOLCHAIN_BUILDER:-standalone-mit}"
+            if [[ -n "$MINGW_COMMIT" ]]; then
+              printf -- '- **MinGW-w64 Commit:** `%s`\n' "$MINGW_COMMIT"
+            fi
+            printf -- '- **Host Clang IR PGO:** `%s`\n' "$HOST_PGO"
+            if [[ -n "$SCCACHE_VERSION" ]]; then
+              printf -- '- **sccache Version:** `%s`\n' "$SCCACHE_VERSION"
+            fi
+            printf -- '- **Host Requirement:** Ubuntu 24.04 LTS x86_64 or compatible (`glibc >= 2.39`)\n'
+            printf -- '- **GHCR Image:** `%s:llvm%s-%s`\n' "$IMAGE_NAME" "$CLANG_VER" "$DATE_TAG"
+            if [[ -n "$IMAGE_DIGEST" ]]; then
+              printf -- '- **Immutable GHCR Digest:** `%s@%s`\n' "$IMAGE_NAME" "$IMAGE_DIGEST"
+            fi
+            printf '\n'
+            printf '%s\n' '### Included Archives (`.tar.zst`)'
+            printf '%s\n' "- \`toolchain-llvm${CLANG_VER}-host.tar.zst\`: Host LLVM/Clang ${CLANG_VER} compiler, \`lld\`, \`llvm-ar\`, and MinGW wrappers (\`clang_root_${CLANG_VER}/\`)"
+            printf '%s\n' "- \`toolchain-llvm${CLANG_VER}-sysroot-x86-64-v3.tar.zst\`: Prebuilt MinGW-w64 + libc++ + compiler-rt sysroot (\`-march=x86-64-v3\`, \`GUARD_CF\`)"
+            printf '%s\n' "- \`toolchain-llvm${CLANG_VER}-sysroot-x86-64.tar.zst\`: Prebuilt MinGW-w64 + libc++ + compiler-rt baseline sysroot (\`x86-64\`, \`GUARD_CF\`)"
+            printf '%s\n' "- \`toolchain-llvm${CLANG_VER}-rustup.tar.zst\`: Prebuilt Rust (\`x86_64-pc-windows-gnu\`, \`x86_64-pc-windows-gnullvm\`) + \`cargo-c\` + pinned \`sccache ${SCCACHE_VERSION}\`"
+            if [[ "$ENABLE_HOST_PGO" == "true" ]]; then
+              printf '%s\n' "- \`toolchain-llvm${CLANG_VER}-host-pgo.tar.zst\`: Pre-trained Host LLVM/Clang Stage 1 IR PGO profile (\`clang-host-pgo.profdata\`) + metadata"
+            fi
+            printf '%s\n' "- \`toolchain-llvm${CLANG_VER}-licenses.tar.zst\` & \`TOOLCHAIN_LICENSES.md\`: Verbatim upstream license texts, notices, and exceptions"
+            printf '%s\n' '- `SHA256SUMS-toolchain.txt` & `toolchain-metadata.json`: Verification checksums and toolchain manifest'
+            printf '\n'
+            printf '%s\n' '### SHA-256 Checksums'
+            printf '%s\n' '```text'
+            cat "$DIST/SHA256SUMS-toolchain.txt"
+            printf '%s\n' '```'
+          } > /tmp/toolchain-release-notes.md
+
+          ARCHIVES=("$DIST"/*.tar.zst)
+          LICENSES=("$DIST/TOOLCHAIN_LICENSES.md")
+          FINAL_ASSETS=("$DIST/toolchain-metadata.json" "$DIST/SHA256SUMS-toolchain.txt")
+          EXPECTED_ASSETS="$(find "$DIST" -maxdepth 1 -type f -printf '%f\n' | sort)"
+          if gh release view toolchain-latest -R "$GH_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload toolchain-latest "${ARCHIVES[@]}" "${LICENSES[@]}" \
+              -R "$GH_REPOSITORY" --clobber
+            gh release upload toolchain-latest "${FINAL_ASSETS[@]}" \
+              -R "$GH_REPOSITORY" --clobber
+            gh release edit toolchain-latest -R "$GH_REPOSITORY" \
+              --title "Prebuilt LLVM/Clang ${CLANG_VER} Dual-Sysroot Toolchain (${DATE_TAG})" \
+              --notes-file /tmp/toolchain-release-notes.md --latest=false
+            ACTUAL_ASSETS="$(gh release view toolchain-latest -R "$GH_REPOSITORY" --json assets --jq '.assets[].name' | sort)"
+            while IFS= read -r expected; do
+              if ! grep -Fxq "$expected" <<<"$ACTUAL_ASSETS"; then
+                echo "ERROR: Expected toolchain release asset is missing: $expected" >&2
+                exit 1
+              fi
+            done <<<"$EXPECTED_ASSETS"
+          else
+            gh release create toolchain-latest -R "$GH_REPOSITORY" \
+              --target "main" --draft --latest=false \
+              --title "Prebuilt LLVM/Clang ${CLANG_VER} Dual-Sysroot Toolchain (${DATE_TAG})" \
+              --notes-file /tmp/toolchain-release-notes.md
+            gh release upload toolchain-latest "${ARCHIVES[@]}" "${LICENSES[@]}" \
+              -R "$GH_REPOSITORY" --clobber
+            gh release upload toolchain-latest "${FINAL_ASSETS[@]}" \
+              -R "$GH_REPOSITORY" --clobber
+            ACTUAL_ASSETS="$(gh release view toolchain-latest -R "$GH_REPOSITORY" --json assets --jq '.assets[].name' | sort)"
+            if [[ "$EXPECTED_ASSETS" != "$ACTUAL_ASSETS" ]]; then
+              echo "ERROR: Uploaded toolchain release asset names do not match local assets." >&2
+              diff -u <(printf '%s\n' "$EXPECTED_ASSETS") <(printf '%s\n' "$ACTUAL_ASSETS") || true
+              exit 1
+            fi
+            gh release edit toolchain-latest -R "$GH_REPOSITORY" --draft=false --latest=false
+          fi
+
+      - name: Commit updated toolchain.lock.json to repository
+        if: ${{ needs.resolve-inputs.outputs.repackage_only != 'true' && inputs.update_lockfile != false }}
+        env:
+          GH_REF_TYPE: ${{ github.ref_type }}
+          GH_REF_NAME: ${{ github.ref_name }}
+          IMAGE_DIGEST: ${{ steps.image-push.outputs.digest }}
+          CLANG_FULL_VERSION: ${{ steps.meta.outputs.clang_full_version }}
+          DATE_TAG: ${{ steps.meta.outputs.date_tag }}
+        run: |
+          if [[ "$GH_REF_TYPE" != "branch" || -z "$GH_REF_NAME" ]]; then
+            echo "ERROR: update_lockfile requires a branch ref (got ref_type='${GH_REF_TYPE}', ref_name='${GH_REF_NAME}')." >&2
+            exit 1
+          fi
+          TARGET_BRANCH="$GH_REF_NAME"
+          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "ERROR: Invalid image digest for lockfile update: $IMAGE_DIGEST" >&2
+            exit 1
+          fi
+
+          python3 - <<'PY_LOCK_VERIFY'
+          import json
+          import os
+          from pathlib import Path
+
+          lock_path = Path("/tmp/toolchain-lock-updated.json")
+          if not lock_path.is_file() or lock_path.stat().st_size == 0:
+              raise SystemExit("ERROR: /tmp/toolchain-lock-updated.json is missing or empty")
+          raw = lock_path.read_bytes()
+          if raw.startswith(b"\xef\xbb\xbf"):
+              raise SystemExit("ERROR: Updated lockfile must not contain a UTF-8 BOM")
+          if b"\r\n" in raw:
+              raise SystemExit("ERROR: Updated lockfile must use LF line endings")
+          data = json.loads(raw.decode("utf-8"))
+          if not isinstance(data, dict):
+              raise SystemExit("ERROR: Updated lockfile root must be a JSON object")
+          required_keys = [
+              "toolchain_builder",
+              "image_repo",
+              "image_digest",
+              "clang_version",
+              "clang_full_version",
+              "llvm_commit",
+              "mingw_commit",
+              "rust_toolchain",
+              "rust_release_version",
+              "mingw_version",
+              "cargo_c_version",
+              "sccache_version",
+              "definition_sha256",
+          ]
+          missing = [key for key in required_keys if not data.get(key)]
+          if missing:
+              raise SystemExit(f"ERROR: Updated lockfile missing required keys: {', '.join(missing)}")
+          if not isinstance(data.get("host_pgo"), bool):
+              raise SystemExit("ERROR: Updated lockfile host_pgo must be a boolean")
+          expected_digest = os.environ["IMAGE_DIGEST"]
+          if data["image_digest"] != expected_digest:
+              raise SystemExit(
+                  f"ERROR: Updated lockfile image_digest {data['image_digest']} != {expected_digest}"
+              )
+          PY_LOCK_VERIFY
+
+          pushed=false
+          for attempt in 1 2 3; do
+            git fetch origin "$TARGET_BRANCH" --depth=1
+            git checkout -B "$TARGET_BRANCH" FETCH_HEAD
+            cp -f /tmp/toolchain-lock-updated.json toolchain.lock.json
+            git add -- toolchain.lock.json
+            if git diff --cached --quiet -- toolchain.lock.json; then
+              echo "toolchain.lock.json already matches updated lockfile; nothing to commit."
+              pushed=true
+              break
+            fi
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "chore(toolchain): update toolchain.lock.json (Clang ${CLANG_FULL_VERSION}, ${DATE_TAG})"
+            if git push origin "HEAD:refs/heads/${TARGET_BRANCH}"; then
+              pushed=true
+              break
+            fi
+            echo "WARNING: git push attempt ${attempt}/3 failed; retrying in 3s..." >&2
+            sleep 3
+          done
+          if [[ "$pushed" != "true" ]]; then
+            echo "ERROR: Failed to push updated toolchain.lock.json to ${TARGET_BRANCH} after 3 attempts." >&2
+            exit 1
+          fi
+          {
+            printf '### Repository Lockfile Update\n'
+            printf -- '- Committed and pushed updated `toolchain.lock.json` to branch `%s` (`%s`).\n' "$TARGET_BRANCH" "$IMAGE_DIGEST"
+          } >> "$GITHUB_STEP_SUMMARY"

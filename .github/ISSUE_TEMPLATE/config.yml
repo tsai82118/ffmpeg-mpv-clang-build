@@ -1,0 +1,22 @@
+blank_issues_enabled: false
+
+contact_links:
+  - name: "FFmpeg 上游問題 / Upstream FFmpeg Issues"
+    url: https://code.ffmpeg.org/FFmpeg/FFmpeg/issues
+    about: "編解碼器、濾鏡、muxer/demuxer 或硬體加速邏輯問題。"
+
+  - name: "mpv 上游問題 / Upstream mpv Issues"
+    url: https://github.com/mpv-player/mpv/issues
+    about: "播放器行為、vo=gpu-next / libplacebo 渲染、字幕解析或腳本問題。"
+
+  - name: "LLVM 上游問題 / Upstream LLVM Issues"
+    url: https://github.com/llvm/llvm-project/issues
+    about: "LLVM/Clang/LLD 編譯器本身缺陷。"
+
+  - name: "安全漏洞私下回報 / Private Security Vulnerability Report"
+    url: https://github.com/tsai82118/ffmpeg-mpv-clang-build/security/advisories/new
+    about: "請勿公開揭露尚未修復的安全漏洞，請使用 Private Vulnerability Reporting。"
+
+  - name: "一般問題與討論 / Questions and Discussions"
+    url: https://github.com/tsai82118/ffmpeg-mpv-clang-build/discussions
+    about: "一般使用問題、架構建議或不確定歸屬的問題。"

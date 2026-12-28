@@ -1,0 +1,78 @@
+name: "建置／編譯工具鏈問題回報 / Build & Toolchain Bug Report"
+description: "僅限本專案 LLVM/Clang 工具鏈、2-stage PGO、sccache、加固、CI 與發行包問題。"
+title: "[Build/Toolchain]: "
+labels: ["build-issue", "triage"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        本倉庫僅維護 clean-room LLVM/Clang 工具鏈、Shell-stage 建置配方、編譯加固（ThinLTO / `GUARD_CF` / `mimalloc`）、CI/CD 與打包腳本。FFmpeg / mpv / LLVM 本身缺陷請優先回報至對應上游。
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: "問題分類 / Issue Category"
+      options:
+        - "LLVM/Clang / ThinLTO / GUARD_CF / 2-stage Host PGO 異常"
+        - "微架構或指令集問題 (x86-64 / x86-64-v3)"
+        - "靜態連結缺漏或非預期 DLL 依賴"
+        - "工具鏈封裝、GHCR 容器或 sccache 問題"
+        - "GitHub Actions CI 或自動化流程"
+        - "發行包完整性、著色器同步或授權檔案"
+        - "其他或不確定 / Other"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: artifact
+    attributes:
+      label: "受影響產物 / Affected Artifact"
+      options:
+        - "toolchain-latest (.tar.zst)"
+        - "toolchain-llvm<N>-host-pgo.tar.zst"
+        - "GHCR container image"
+        - "ffmpeg-gpl-win64-clang-x86-64-v3"
+        - "ffmpeg-gpl-win64-clang-x86-64"
+        - "mpv-gpl-win64-clang-x86-64-v3"
+        - "mpv-gpl-win64-clang-x86-64"
+        - "Repository scripts / GitHub Actions CI"
+    validations:
+      required: true
+
+  - type: input
+    id: release_tag
+    attributes:
+      label: "發行標籤、Commit 與 Clang 版本 / Tag, Commit & Clang Version"
+      placeholder: "toolchain-latest / commit SHA / Clang 23.1.x"
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: "執行環境 / Environment"
+      value: |
+        - OS / Host distro (or Windows version):
+        - CPU model:
+        - Target architecture (x86-64 / x86-64-v3):
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: "重現步驟與實際錯誤紀錄 / Reproduction & Logs"
+      placeholder: "1. Download / extract...\n2. Run...\n3. Observe (redact tokens/paths)..."
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "提交前確認 / Checklist"
+      options:
+        - label: "我已確認此問題屬於本倉庫維護範疇，而非上游 FFmpeg / mpv 缺陷。"
+          required: true
+        - label: "我已搜尋現有 Issues，確認未重複回報。"
+          required: true

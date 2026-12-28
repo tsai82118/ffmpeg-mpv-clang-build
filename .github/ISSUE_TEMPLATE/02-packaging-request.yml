@@ -1,0 +1,42 @@
+name: "建置配置／函式庫／著色器建議 / Build, Library or Shader Request"
+description: "提議新增或更新依賴、調整 Clang / PGO / sccache 設定或更新精選著色器清單。"
+title: "[Build Request]: "
+labels: ["enhancement", "triage"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        請提供上游來源、版本與明確 SPDX 授權識別碼。所有新增元件必須相容 clean-room 原則與 GNU GPL-3.0-or-later 公開發行規範。
+
+  - type: input
+    id: upstream_url
+    attributes:
+      label: "上游專案連結 / Upstream Source URL"
+      placeholder: "https://github.com/..."
+    validations:
+      required: true
+
+  - type: input
+    id: upstream_license
+    attributes:
+      label: "SPDX 授權識別碼 / SPDX License Identifier"
+      placeholder: "MIT / Apache-2.0 / LGPL-2.1-or-later / GPL-3.0-or-later / Unknown"
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "建議變更內容與效益 / Proposed Change & Benefit"
+      placeholder: "Describe the proposed change and measurable benefit..."
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: license_check
+    attributes:
+      label: "提交前確認 / Checklist"
+      options:
+        - label: "我已確認此建議符合 clean-room 與 GPLv3 公開發行規範。"
+          required: true

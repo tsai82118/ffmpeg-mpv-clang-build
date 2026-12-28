@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*$py.class
+work/
+out/
+releases/
+artifacts/
+dist/
+.tmp/
+*.zip
+*.tar.zst
+*.profraw
+*.profdata
+*.bak

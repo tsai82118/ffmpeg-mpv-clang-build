@@ -1,0 +1,97 @@
+# FFmpeg + mpv Windows x64 Clean-Room Monorepo (LLVM/Clang + 2-Stage IR PGO + GUARD_CF)
+
+版本無關的 **Clean-Room MIT Monorepo**，以 **零外部第三方建置配方倉依賴** 的方式建置 **LLVM/Clang（2-stage Host IR PGO）＋ 雙架構 MinGW-w64 sysroots（`x86-64-v3` 與 `x86-64`，全鏈路 `GUARD_CF`）＋ 預編 `libclang_rt.profile` ＋ Rust / `cargo-c` ＋ 鎖版 `sccache v0.23.0`**，並於後續里程碑以宣告式 **Shell stages（`scripts.d/*.sh` + `packages/manifest.json`）** 建置可公開分發之 **GNU GPL-3.0-or-later** `ffmpeg.exe` / `mpv.exe`。
+
+> Version-agnostic clean-room MIT monorepo building a standalone **LLVM/Clang (2-stage Host IR PGO)** cross-toolchain container image, redistributable `.tar.zst` archives, pre-trained Host Clang IR PGO profile (`clang-host-pgo.profdata`), pinned `sccache v0.23.0`, and (starting in M1) declarative Shell-stage GPLv3 Windows x64 builds of **FFmpeg** and **mpv**.
+
+---
+
+## 目前里程碑狀態 / Milestone Roadmap
+
+| Milestone | Scope | Status |
+|---|---|---|
+| **M0** | Repository scaffold, standalone MIT toolchain builder, **2-stage Host Clang IR PGO** (3-job split workflow), pinned `sccache v0.23.0`, GHCR container image, `toolchain-latest` `.tar.zst` release, compliance/verification/PGO utilities, offline test suite | **In progress (first live CI run on `release/23.x`)** |
+| **M1** | Clean-room Shell-stage build engine (`scripts.d/*.sh` + `packages/manifest.json`) with minimal `ffmpeg.exe` + `mpv.exe` passing dual-arch `GUARD_CF` verification | Planned |
+| **M2** | Full codec/filter parity (Wave 1/1b/2/VMAF/Wave 3), 25 curated license-audited GLSL shaders, and declarative update watcher | Planned |
+| **M3** | Selective Full LTO, target-side pure GPLv3 synthetic `lavfi` PGO (`pgo-latest`), resource auto-tuning & cache hygiene | Planned |
+
+---
+
+## M0 核心設計亮點 / Key M0 Capabilities
+
+1. **獨立 MIT 工具鏈建置器（`scripts/build-toolchain.sh`）**：
+   - 僅拉取授權明確之上游原始碼：`llvm/llvm-project`（`Apache-2.0 WITH LLVM-exception`）、`mingw-w64/mingw-w64`（`ZPL-2.1 AND MIT` / `Public Domain`）、`microsoft/cppwinrt`（`MIT`）、`microsoft/windows-rs` `Windows.winmd`（`Apache-2.0`）、Rust / Cargo（`MIT OR Apache-2.0`）、`lu-zero/cargo-c`（`MIT`）、`mozilla/sccache` **`v0.23.0`**（`Apache-2.0`，SHA-256 驗證）。
+   - **雙架構嚴格隔離**：先編 `x86-64-v3`，後編基準 `x86-64`，確保共用 `libclang_rt.builtins.a` 與 `libclang_rt.profile` 相容所有 64 位元 x86 CPU。
+   - **全鏈路 `GUARD_CF`**：`mingw-w64-crt --enable-cfguard`、cross wrappers 強制 `-mguard=cf` / `--guard-cf`，並通過 `smoke-{c,cpp,pgo}.exe` 煙霧測試。
+   - **預編 `libclang_rt.profile`**：同時安裝至 `lib/windows/libclang_rt.profile-x86_64.a` 與 `lib/x86_64-pc-windows-gnu/libclang_rt.profile.a`，為 M1/M3 目標端 `pgo-latest` 就緒。
+   - **Host 編譯器路徑隔離**：於 `PATH` 前置 `$CLANG_ROOT/bin` 前即鎖定 Linux 主機 `HOST_CC`/`HOST_CXX`，避免 `gendef`/`widl`/`cppwinrt` 誤抓新建置之 MinGW 預設 Clang。
+2. **2-Stage Host Clang IR PGO（3-Job Split Workflow）**：
+   - `resolve-inputs`：驗證輸入並一次解析不可變的 40 碼 `llvm_commit` 與 `mingw_commit`，確保 Stage 1 與 Stage 2 完全同源。
+   - `train-host-clang-pgo`：使用 Ubuntu 24.04 `clang` + `libclang-rt-<N>-dev` + `llvm-<N>` 建置 `-DLLVM_BUILD_INSTRUMENTED=IR`（`-DLLVM_VP_COUNTERS_PER_SITE=8`，排除 build-time `tblgen` 雜訊），以 `x86-64-v3` sysroot 與內建 C17 DSP / C++20 STL / ThinLTO + Full LTO + `ld.lld` 語料進行訓練，產出驗證過的 `clang-host-pgo.profdata` 與 `host-clang-pgo-metadata.json`。
+   - `build-toolchain`：消費 Stage 1 `.profdata`（`-DLLVM_PROFDATA_FILE=...`）建置正式 Stage 2 PGO 最佳化工具鏈、雙 sysroot、Rust、`cargo-c` 與 `sccache v0.23.0`，推送 GHCR 容器映像並發佈 `toolchain-latest`（含 `toolchain-llvm<N>-host-pgo.tar.zst`）。
+3. **預裝鎖版 `sccache v0.23.0`**：
+   - 官方靜態 `x86_64-unknown-linux-musl` binary（SHA-256: `14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb`），同時收進 `toolchain-llvm<N>-rustup.tar.zst`（供 Colab / VM 下載）並安裝至 `docker/Dockerfile.toolchain` 的 `/usr/local/bin/sccache`。
+4. **兩種預訓練 PGO 釋出邊界**：
+   - **Host Clang 編譯器本體 IR PGO**（M0 已實作）：隨 `toolchain-latest` 以 `toolchain-llvm<N>-host-pgo.tar.zst` 釋出（含 `clang-host-pgo.profdata` + `host-clang-pgo-metadata.json`）。
+   - **目標端 FFmpeg/mpv 合成 `lavfi` PGO（`pgo-latest`）**：M0 已備妥乾淨版 `scripts/pgo_train.py`、`scripts/pgo_release.py` 與預編 `libclang_rt.profile`；實際產出 `pgo-latest` 將於 M1/M2 建出 `ffmpeg.exe`/`mpv.exe` 後接回。
+
+---
+
+## 首次啟動工具鏈 CI 與 GHCR 容器影像 / First-Time Toolchain CI
+
+```powershell
+# PowerShell: 首次以 release/23.x（準 23.1.9）觸發 3-job 2-stage Host PGO 工具鏈建置
+gh workflow run toolchain.yml --repo tsai82118/ffmpeg-mpv-clang-build --ref main `
+  -f track_upstream=true `
+  -f host_pgo=true `
+  -f llvm_ref=release/23.x `
+  -f repackage_only=false `
+  -f update_lockfile=true
+```
+
+> **重要提醒（首次推送 GHCR）：** 全新 repository 第一次推送 `ghcr.io/tsai82118/ffmpeg-mpv-clang-build/toolchain` 時，GitHub Packages 預設可能為 **Private**；首次 `toolchain.yml` 成功後，請至 **GitHub → Packages → `toolchain` → Package settings → Change visibility → Public** 切換一次，外部 VM / Colab 才可匿名拉取。
+
+### 下載預編譯工具鏈與 Host Clang PGO（Ubuntu 24.04+，`glibc >= 2.39`）
+
+```bash
+# 僅下載 x86-64-v3 工具鏈 + Rust + cargo-c + sccache
+bash scripts/fetch-toolchain.sh --arch x86-64-v3 --out-dir /opt/toolchain
+
+# 一併下載預訓練 Host Clang IR PGO (.profdata) 與雙架構 sysroot
+bash scripts/fetch-toolchain.sh --arch both --with-host-pgo --out-dir /opt/toolchain
+
+# 或直接拉取 GHCR 容器影像
+docker pull ghcr.io/tsai82118/ffmpeg-mpv-clang-build/toolchain:latest
+```
+
+### 散佈檔案清單（Release Tag: `toolchain-latest`，設為 `--latest=false`）
+- `toolchain-llvm<N>-host.tar.zst`：Host LLVM/Clang、`lld`、`llvm-ar` 與 MinGW 包裝腳本（`clang_root_<N>/`）
+- `toolchain-llvm<N>-sysroot-x86-64-v3.tar.zst`：`-march=x86-64-v3` MinGW-w64 + `libc++` + `compiler-rt` sysroot（`GUARD_CF`）
+- `toolchain-llvm<N>-sysroot-x86-64.tar.zst`：基準 `x86-64` MinGW-w64 + `libc++` + `compiler-rt` sysroot（`GUARD_CF`）
+- `toolchain-llvm<N>-rustup.tar.zst`：Rust（`x86_64-pc-windows-gnu`、`x86_64-pc-windows-gnullvm`）、`cargo-c` 與 `sccache v0.23.0`
+- `toolchain-llvm<N>-host-pgo.tar.zst`：預訓練 Host Clang Stage 1 IR PGO profile（`clang-host-pgo.profdata` + `host-clang-pgo-metadata.json`）
+- `toolchain-llvm<N>-licenses.tar.zst` & `TOOLCHAIN_LICENSES.md`：完整上游授權全文與 NOTICE（亦內嵌於各壓縮包 `LICENSES-toolchain/`）
+- `SHA256SUMS-toolchain.txt` & `toolchain-metadata.json`：校驗雜湊與完整版本清單
+
+---
+
+## 授權邊界 / Licensing Boundaries
+
+- **本倉庫建置腳本與 CI 工作流程**：根目錄 [`LICENSE`](./LICENSE)（**MIT**）。
+- **工具鏈散佈（`toolchain-latest` 與 GHCR 容器）**：維持各上游授權（LLVM `Apache-2.0 WITH LLVM-exception`、MinGW-w64 `ZPL-2.1 AND MIT` / Public Domain、Rust `MIT OR Apache-2.0`、`cargo-c` `MIT`、`sccache` `Apache-2.0`、`cppwinrt` `MIT`、`windows-rs` `Apache-2.0`、`mimalloc` `MIT`），**不因本專案散佈而重授權為 MIT 或 GPL-3.0**。
+- **未來二進位發行包（M1+ FFmpeg / mpv）**：固定封裝 [`licenses/GPL-3.0.txt`](./licenses/GPL-3.0.txt) 作為 `LICENSE.txt`（絕不誤封裝根目錄 MIT `LICENSE`），嚴格隔離 `--license gpl` / `--license nonfree`，排除 `libfdk-aac`、`libmpeghdec`、`libnpp`、`decklink`、`libndi-newtek`、`GPL-2.0-only`、`SSPL`、`AGPL`、`CC-NC` 與 `UNLICENSED`。
+- **mpv 精選 25 支 GLSL 著色器**：依 GNU GPLv3 §5 視為執行期獨立載入之聚合資源，保留上游 `MIT` / `BSD-2-Clause` / `LGPL-3.0-or-later` 授權，且預設 `portable_config/mpv.conf` 不掛載 `glsl-shaders=`。
+
+---
+
+## 本機離線測試 / Local Verification
+
+```powershell
+# Windows PowerShell
+python.exe .\tests\test_offline.py
+```
+
+```bash
+# Linux / WSL2
+python3 tests/test_offline.py
+```
