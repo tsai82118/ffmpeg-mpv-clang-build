@@ -829,6 +829,15 @@ class BuildDiagnosticsTests(unittest.TestCase):
         ex_tail.add(4, "[toolchain-phases] phases=1 total_wall_s=1.00")
         self.assertEqual(bd.annotation_cause(ex_tail), "actual trailing message")
 
+        ex_warn = bd.Excerpt()
+        ex_warn.add(1, "aclocal: warning: couldn't open directory 'm4': No such file or directory")
+        ex_warn.add(2, "gcc: warning: x86_64-w64-mingw32: linker input file unused because linking not done")
+        ex_warn.add(3, "gcc: error: x86_64-w64-mingw32: linker input file not found: No such file or directory")
+        self.assertEqual(
+            ex_warn.cause,
+            "gcc: error: x86_64-w64-mingw32: linker input file not found: No such file or directory",
+        )
+
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as fh:
             script = Path(fh.name)
             fh.write(
@@ -1217,6 +1226,37 @@ class M1BuildEngineTests(unittest.TestCase):
         self.assertIn("[ValidateSet('full', 'minimal')]", ps1)
         self.assertIn("$isMinimal = ($Profile -eq 'minimal')", ps1)
         self.assertIn("minimal_testsrc2", ps1)
+
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as fh:
+            stage_script = Path(fh.name)
+            fh.write(
+                "import sys\n"
+                "print('==> [engine:gpl:x86-64] Stage: libunibreak (scripts.d/18-libunibreak.sh)')\n"
+                "print(\"aclocal: warning: couldn't open directory 'm4': No such file or directory\")\n"
+                "print('error: recovered earlier stage line')\n"
+                "print('==> [engine:gpl:x86-64] Stage: luajit (scripts.d/40-luajit.sh)')\n"
+                "print('gcc: error: real luajit failure')\n"
+                "print('[ci-failure] stage=engine:luajit file=build-engine.sh line=538 exit_code=2')\n"
+                "sys.exit(2)\n"
+            )
+        try:
+            res_stage = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "build_diagnostics.py"), "run", "m1-x86-64", sys.executable, str(stage_script)],
+                capture_output=True,
+                text=True,
+                env={**os.environ, "GITHUB_ACTIONS": "true", "CI_RETRIES_LEFT": "0"},
+            )
+            self.assertEqual(res_stage.returncode, 2)
+            ann_lines = [ln for ln in res_stage.stdout.splitlines() if ln.startswith("::error ")]
+            self.assertEqual(len(ann_lines), 1)
+            self.assertIn("gcc: error: real luajit failure", ann_lines[0])
+            self.assertNotIn("aclocal: warning", ann_lines[0])
+        finally:
+            stage_script.unlink(missing_ok=True)
+
+        luajit_sh = (REPO_ROOT / "scripts.d" / "40-luajit.sh").read_text(encoding="utf-8")
+        self.assertEqual(luajit_sh.count("env -u TARGET_ARCH LTO=0 make"), 2)
+        self.assertNotIn('TARGET_ARCH=""', luajit_sh)
 
 
 if __name__ == "__main__":

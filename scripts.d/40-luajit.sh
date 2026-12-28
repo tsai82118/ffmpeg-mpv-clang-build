@@ -12,7 +12,9 @@ if pc.is_file():
     pc.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 PY_PC
 
-LTO=0 make -j "$JOBS" \
+# build-engine.sh exports TARGET_ARCH as the MinGW triplet, whereas LuaJIT's
+# src/Makefile treats TARGET_ARCH as extra compiler flags and appends via +=.
+env -u TARGET_ARCH LTO=0 make -j "$JOBS" \
     TARGET_SYS=Windows \
     PREFIX="$PREFIX" \
     HOST_CC="${HOST_CC} -m64" \
@@ -26,7 +28,7 @@ LTO=0 make -j "$JOBS" \
     INSTALL_DEP=src/luajit.exe \
     amalg
 
-LTO=0 make \
+env -u TARGET_ARCH LTO=0 make \
     TARGET_SYS=Windows \
     PREFIX="$PREFIX" \
     HOST_CC="${HOST_CC} -m64" \

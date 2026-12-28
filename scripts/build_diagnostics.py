@@ -35,6 +35,7 @@ ERROR = re.compile(
     r"|^ld\.lld: error:|^curl: \(\d+\)|^sha256sum:.*FAILED|^tar:.*(?:Error|Cannot)|^gh:\s+"
     r"|^ninja: error:|^configure: error:|^ERROR(?:\s+\S|:)|^(?:docker: )?Error response from daemon:"
 )
+WARNING_LINE = re.compile(r"(?i)^[^:]+:\s+warning:\s+")
 TARGET = re.compile(r"(?:^|[\s/])packages/([\w.+-]+)-prefix/src/\1-stamp/([\w.+-]+)")
 STEPS = ("configure", "build", "install", "download", "patch", "update")
 SUFFIXES = tuple(f"-{step}-{side}.log" for step in STEPS for side in ("err", "out"))
@@ -127,6 +128,7 @@ class Excerpt:
             self.context.append(text)
         elif not self.line and not line.startswith((*TELEMETRY_PREFIXES, "FAILED:", "ninja: build stopped", "[log] ",
                                                    "[check-updates] Retry wave ")) \
+                and not WARNING_LINE.match(line) \
                 and "conftest." not in line and ERROR.search(line):
             self.line = number
             self.cause = text
@@ -244,7 +246,7 @@ def run_filtered(stage, command):
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
         for i, line in enumerate(safe_lines(proc.stdout), 1):
             print(line, flush=True)
-            if line.startswith("==> [ci:"):
+            if line.startswith("==> [ci:") or (line.startswith("==> [engine:") and "] Stage: " in line):
                 context = Excerpt()
                 reported = trapped = False
                 log_cause = ""
