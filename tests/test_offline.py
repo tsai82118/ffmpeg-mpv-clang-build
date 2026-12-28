@@ -1272,6 +1272,47 @@ class M1BuildEngineTests(unittest.TestCase):
         self.assertEqual(luajit_sh.count("env -u TARGET_ARCH LTO=0 make"), 2)
         self.assertNotIn('TARGET_ARCH=""', luajit_sh)
 
+    def test_mpv_com_cfg_patcher_in_90_mpv(self) -> None:
+        mpv_sh = (REPO_ROOT / "scripts.d" / "90-mpv.sh").read_text(encoding="utf-8")
+        m = re.search(r"<<'PY_MPV_COM_CFG'\n(.*?)\nPY_MPV_COM_CFG\n", mpv_sh, flags=re.S)
+        self.assertIsNotNone(m, "PY_MPV_COM_CFG block missing in scripts.d/90-mpv.sh")
+        patcher_src = m.group(1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            # Case 1: inline link_args list with -nodefaultlibs (plus idempotency)
+            meson_inline = tdir / "meson-inline.build"
+            meson_inline.write_text(
+                "executable('mpv', 'osdep/win32-console-wrapper.c',\n"
+                "    link_args: ['-municode', '-nostartfiles', '-nodefaultlibs', '-Wl,--subsystem,console'],\n"
+                "    name_suffix: 'com')\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            r1 = subprocess.run([sys.executable, "-c", patcher_src, str(meson_inline)], capture_output=True, text=True)
+            self.assertEqual(r1.returncode, 0, r1.stderr + r1.stdout)
+            once = meson_inline.read_text(encoding="utf-8")
+            self.assertIn("'-nodefaultlibs', '-Wl,-u,_load_config_used', '-lmingwex'", once)
+            r2 = subprocess.run([sys.executable, "-c", patcher_src, str(meson_inline)], capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+            self.assertEqual(meson_inline.read_text(encoding="utf-8"), once)
+
+            # Case 2: expression link_args variable
+            meson_expr = tdir / "meson-expr.build"
+            meson_expr.write_text(
+                "executable('mpv', 'osdep/win32-console-wrapper.c',\n"
+                "    link_args: wrapper_args,\n"
+                "    name_suffix: 'com')\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            r3 = subprocess.run([sys.executable, "-c", patcher_src, str(meson_expr)], capture_output=True, text=True)
+            self.assertEqual(r3.returncode, 0, r3.stderr + r3.stdout)
+            self.assertIn(
+                "link_args: wrapper_args + ['-Wl,-u,_load_config_used', '-lmingwex'],",
+                meson_expr.read_text(encoding="utf-8"),
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
