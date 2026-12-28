@@ -97,6 +97,8 @@ param(
     [string]$License = 'gpl',
     [ValidateSet('combined', 'ffmpeg', 'mpv')]
     [string]$Package = 'combined',
+    [ValidateSet('full', 'minimal')]
+    [string]$Profile = 'full',
     [switch]$ExpectCuratedShaders,
     [switch]$NoMpv,
     [switch]$AllowNoCfg,
@@ -675,7 +677,8 @@ function Invoke-BuildVerification {
     param([Parameter(Mandatory)][pscustomobject]$TargetInfo)
 
     $dir = $TargetInfo.VerifyDir
-    Write-Host "==> Verifying build at: $dir (package=$Package, license=$License, source=$($TargetInfo.SourceType), resolved=$($TargetInfo.Reason))" -ForegroundColor Cyan
+    $isMinimal = ($Profile -eq 'minimal')
+    Write-Host "==> Verifying build at: $dir (package=$Package, profile=$Profile, license=$License, source=$($TargetInfo.SourceType), resolved=$($TargetInfo.Reason))" -ForegroundColor Cyan
 
     $checkFfmpeg = ($Package -in @('combined', 'ffmpeg'))
     $checkMpv = ($Package -in @('combined', 'mpv')) -and (-not $NoMpv)
@@ -709,7 +712,7 @@ function Invoke-BuildVerification {
         if (-not $AllowNoCfg -and ($pe.SecurityFlags -notcontains 'GUARD_CF')) {
             throw "$name is missing GUARD_CF (0x4000) in DllCharacteristics (0x$($pe.DllCharacteristics.ToString('X4'))). Pass -AllowNoCfg if built with -NoCfg."
         }
-        $allowOpenClEffective = ($AllowOpenCL -or (-not $AllowNoWave3))
+        $allowOpenClEffective = ($AllowOpenCL -or ((-not $isMinimal) -and (-not $AllowNoWave3)))
         $badImports = @(foreach ($dll in $pe.Direct) {
             if (-not (Test-SystemImport -Name $dll -AllowOpenCL:$allowOpenClEffective)) { $dll }
         })
@@ -772,7 +775,7 @@ function Invoke-BuildVerification {
     $smokeResults = [ordered]@{}
     $requiredFlagsOk = $true
     $registrationsOk = $true
-    $hasX264_10Bit = $checkFfmpeg
+    $hasX264_10Bit = $checkFfmpeg -and (-not $isMinimal)
     if ($checkFfmpeg) {
         foreach ($tool in @('ffmpeg', 'ffprobe', 'ffplay')) {
             $exePath = Join-Path $dir "$tool.exe"
@@ -815,34 +818,49 @@ function Invoke-BuildVerification {
             }
         }
 
-        $requiredFlags = @(
-            '--enable-gpl', '--enable-version3',
-            '--enable-libx264', '--enable-libx265', '--enable-libsvtav1', '--enable-libaom', '--enable-libdav1d', '--enable-librav1e',
-            '--enable-libvvenc', '--enable-libvvdec', '--enable-liboapv', '--enable-libxeve', '--enable-libxevd',
-            '--enable-libsvtjpegxs', '--enable-libkvazaar', '--enable-libopenh264', '--enable-liblc3', '--enable-libopenjpeg',
-            '--enable-libaribcaption', '--enable-libaribb24', '--enable-libplacebo',
-            '--enable-avisynth', '--enable-vapoursynth', '--enable-amf', '--enable-libvpl', '--enable-nvenc', '--enable-nvdec', '--enable-cuda-llvm'
-        )
-        if ($License -eq 'nonfree') {
-            $requiredFlags += @('--enable-nonfree', '--enable-libfdk-aac', '--enable-libfdk-xhe-aac', '--enable-libmpeghdec')
-        }
-        if (-not $AllowNoLto) {
-            $requiredFlags += '--enable-lto=thin'
-        }
-        if (-not $AllowNoVmaf) {
-            $requiredFlags += '--enable-libvmaf'
-        }
-        if (-not $AllowNoWave3) {
-            $requiredFlags += @(
-                '--enable-gmp', '--enable-libcurl', '--enable-frei0r', '--enable-ladspa',
-                '--enable-opencl', '--enable-libvidstab', '--enable-libqrencode', '--enable-libquirc',
-                '--enable-chromaprint', '--enable-librist', '--enable-libzmq', '--enable-librabbitmq',
-                '--enable-libcaca', '--enable-libcdio', '--enable-libflite', '--enable-lv2',
-                '--enable-cairo', '--enable-liblensfun'
+        if ($isMinimal) {
+            $requiredFlags = @(
+                '--enable-gpl', '--enable-version3',
+                '--enable-libass', '--enable-libplacebo', '--enable-vulkan',
+                '--enable-d3d11va', '--enable-d3d12va', '--enable-dxva2',
+                '--enable-nvenc', '--enable-nvdec', '--enable-cuda-llvm', '--enable-sdl2'
             )
-            if (-not $AllowNoLibrsvg)     { $requiredFlags += '--enable-librsvg' }
-            if (-not $AllowNoOpenColorIO) { $requiredFlags += '--enable-libopencolorio' }
-            if (-not $AllowNoWhisper)     { $requiredFlags += '--enable-whisper' }
+            if ($License -eq 'nonfree') {
+                $requiredFlags += '--enable-nonfree'
+            }
+            if (-not $AllowNoLto) {
+                $requiredFlags += '--enable-lto=thin'
+            }
+        } else {
+            $requiredFlags = @(
+                '--enable-gpl', '--enable-version3',
+                '--enable-libx264', '--enable-libx265', '--enable-libsvtav1', '--enable-libaom', '--enable-libdav1d', '--enable-librav1e',
+                '--enable-libvvenc', '--enable-libvvdec', '--enable-liboapv', '--enable-libxeve', '--enable-libxevd',
+                '--enable-libsvtjpegxs', '--enable-libkvazaar', '--enable-libopenh264', '--enable-liblc3', '--enable-libopenjpeg',
+                '--enable-libaribcaption', '--enable-libaribb24', '--enable-libplacebo',
+                '--enable-avisynth', '--enable-vapoursynth', '--enable-amf', '--enable-libvpl', '--enable-nvenc', '--enable-nvdec', '--enable-cuda-llvm'
+            )
+            if ($License -eq 'nonfree') {
+                $requiredFlags += @('--enable-nonfree', '--enable-libfdk-aac', '--enable-libfdk-xhe-aac', '--enable-libmpeghdec')
+            }
+            if (-not $AllowNoLto) {
+                $requiredFlags += '--enable-lto=thin'
+            }
+            if (-not $AllowNoVmaf) {
+                $requiredFlags += '--enable-libvmaf'
+            }
+            if (-not $AllowNoWave3) {
+                $requiredFlags += @(
+                    '--enable-gmp', '--enable-libcurl', '--enable-frei0r', '--enable-ladspa',
+                    '--enable-opencl', '--enable-libvidstab', '--enable-libqrencode', '--enable-libquirc',
+                    '--enable-chromaprint', '--enable-librist', '--enable-libzmq', '--enable-librabbitmq',
+                    '--enable-libcaca', '--enable-libcdio', '--enable-libflite', '--enable-lv2',
+                    '--enable-cairo', '--enable-liblensfun'
+                )
+                if (-not $AllowNoLibrsvg)     { $requiredFlags += '--enable-librsvg' }
+                if (-not $AllowNoOpenColorIO) { $requiredFlags += '--enable-libopencolorio' }
+                if (-not $AllowNoWhisper)     { $requiredFlags += '--enable-whisper' }
+            }
         }
         $missingFlags = @(foreach ($flag in $requiredFlags) {
             if ($flagsText -notmatch ('(?<!\S)' + [regex]::Escape($flag) + '(?!\S)')) { $flag }
@@ -850,7 +868,7 @@ function Invoke-BuildVerification {
         if ($missingFlags.Count -gt 0) {
             throw "Missing expected configure flag(s) in ffmpeg -buildconf: $($missingFlags -join ', ')"
         }
-        $waveTag = if ($AllowNoWave3) { 'Wave1+2' } else { 'Wave1+2+3' }
+        $waveTag = if ($isMinimal) { 'minimal' } elseif ($AllowNoWave3) { 'Wave1+2' } else { 'Wave1+2+3' }
         Write-Host "  [CONF OK] All $($requiredFlags.Count) required $License/$waveTag/LTO configure flags present"
 
         # Check 3: Encoder / Decoder / Filter / Muxer / Device / Protocol / Hwaccel registration + x264 10-bit pixel formats
@@ -858,9 +876,9 @@ function Invoke-BuildVerification {
         $decLines   = (Invoke-CleanCli -File $ffExe -Arguments @('-hide_banner', '-decoders')).Lines
         $hwLines    = (Invoke-CleanCli -File $ffExe -Arguments @('-hide_banner', '-hwaccels')).Lines
         $fltLines   = (Invoke-CleanCli -File $ffExe -Arguments @('-hide_banner', '-filters')).Lines
-        $muxLines   = if (-not $AllowNoWave3) { (Invoke-CleanCli -File $ffExe -Arguments @('-hide_banner', '-muxers')).Lines } else { @() }
-        $devLines   = if (-not $AllowNoWave3) { (Invoke-CleanCli -File $ffExe -Arguments @('-hide_banner', '-devices')).Lines } else { @() }
-        $protoLines = if (-not $AllowNoWave3) { (Invoke-CleanCli -File $ffExe -Arguments @('-hide_banner', '-protocols')).Lines } else { @() }
+        $muxLines   = if ((-not $isMinimal) -and (-not $AllowNoWave3)) { (Invoke-CleanCli -File $ffExe -Arguments @('-hide_banner', '-muxers')).Lines } else { @() }
+        $devLines   = if ((-not $isMinimal) -and (-not $AllowNoWave3)) { (Invoke-CleanCli -File $ffExe -Arguments @('-hide_banner', '-devices')).Lines } else { @() }
+        $protoLines = if ((-not $isMinimal) -and (-not $AllowNoWave3)) { (Invoke-CleanCli -File $ffExe -Arguments @('-hide_banner', '-protocols')).Lines } else { @() }
 
         if ($License -eq 'gpl') {
             foreach ($badEnc in @('libfdk_aac', 'libfdk_xhe_aac')) {
@@ -873,62 +891,76 @@ function Invoke-BuildVerification {
             }
         }
 
-        $reqEncoders = @(
-            'libx264', 'libx265', 'libsvtav1', 'librav1e',
-            'libvvenc', 'liboapv', 'libxeve', 'libsvtjpegxs', 'libkvazaar', 'libopenh264',
-            'liblc3', 'libtwolame', 'libshine', 'libcodec2', 'libilbc'
-        )
-        if ($License -eq 'nonfree') {
-            $reqEncoders = @('libfdk_aac', 'libfdk_xhe_aac') + $reqEncoders
-        }
-        foreach ($e in $reqEncoders) { Assert-Registration -Lines $encLines -Name $e -Category 'encoder' }
-
-        $x264HelpRes = Invoke-CleanCli -File $ffExe -Arguments @('-hide_banner', '-h', 'encoder=libx264')
-        if ($x264HelpRes.Code -ne 0 -or (($x264HelpRes.Lines -join ' ') -notmatch '\byuv444p10le\b')) {
-            throw 'libx264 encoder does not advertise 10-bit yuv444p10le support (--bit-depth=all missing).'
-        }
-
-        $reqDecoders = @(
-            'libvvdec', 'libxevd', 'libsvtjpegxs', 'libaribcaption', 'libaribb24', 'libcodec2', 'libilbc'
-        )
-        if ($License -eq 'nonfree') {
-            $reqDecoders += 'libmpeghdec'
-        }
-        foreach ($d in $reqDecoders) { Assert-Registration -Lines $decLines -Name $d -Category 'decoder' }
-
-        if (-not $AllowNoVmaf) {
-            Assert-Registration -Lines $fltLines -Name 'libvmaf' -Category 'filter'
-        }
-
-        if (-not $AllowNoWave3) {
-            foreach ($wf in @('flite', 'qrencode', 'quirc', 'lensfun', 'vidstabdetect', 'vidstabtransform', 'frei0r', 'ladspa', 'lv2', 'drawvg')) {
-                Assert-Registration -Lines $fltLines -Name $wf -Category 'filter'
+        if ($isMinimal) {
+            foreach ($mf in @('ass', 'libplacebo')) {
+                Assert-Registration -Lines $fltLines -Name $mf -Category 'filter'
             }
-            if (-not $AllowNoOpenColorIO) { Assert-Registration -Lines $fltLines -Name 'ocio' -Category 'filter' }
-            if (-not $AllowNoWhisper)     { Assert-Registration -Lines $fltLines -Name 'whisper' -Category 'filter' }
-            if (-not $AllowNoLibrsvg)     { Assert-Registration -Lines $decLines -Name 'librsvg' -Category 'decoder' }
-            Assert-Registration -Lines $muxLines -Name 'chromaprint' -Category 'muxer'
-            foreach ($wd in @('libcdio', 'caca')) {
-                Assert-Registration -Lines $devLines -Name $wd -Category 'device'
+            $reqHwaccels = @('d3d11va', 'd3d12va', 'dxva2', 'vulkan', 'cuda')
+            $hwJoined = ($hwLines | ForEach-Object { $_.Trim() }) -join ' '
+            foreach ($hw in $reqHwaccels) {
+                if ($hwJoined -notmatch ('\b' + [regex]::Escape($hw) + '\b')) {
+                    throw "Missing hwaccel '$hw' in ffmpeg -hwaccels."
+                }
             }
-            foreach ($wp in @('rist', 'zmq', 'amqp')) {
-                Assert-Protocol -Lines $protoLines -Name $wp
+            Write-Host "  [REG OK] Minimal filters (ass, libplacebo) and $($reqHwaccels.Count) hwaccels verified"
+        } else {
+            $reqEncoders = @(
+                'libx264', 'libx265', 'libsvtav1', 'librav1e',
+                'libvvenc', 'liboapv', 'libxeve', 'libsvtjpegxs', 'libkvazaar', 'libopenh264',
+                'liblc3', 'libtwolame', 'libshine', 'libcodec2', 'libilbc'
+            )
+            if ($License -eq 'nonfree') {
+                $reqEncoders = @('libfdk_aac', 'libfdk_xhe_aac') + $reqEncoders
             }
-        }
+            foreach ($e in $reqEncoders) { Assert-Registration -Lines $encLines -Name $e -Category 'encoder' }
 
-        $reqHwaccels = @('d3d11va', 'd3d12va', 'dxva2', 'cuda', 'qsv', 'vulkan', 'amf')
-        if (-not $AllowNoWave3) {
-            $reqHwaccels += 'opencl'
-        }
-        $hwJoined = ($hwLines | ForEach-Object { $_.Trim() }) -join ' '
-        foreach ($hw in $reqHwaccels) {
-            if ($hwJoined -notmatch ('\b' + [regex]::Escape($hw) + '\b')) {
-                throw "Missing hwaccel '$hw' in ffmpeg -hwaccels."
+            $x264HelpRes = Invoke-CleanCli -File $ffExe -Arguments @('-hide_banner', '-h', 'encoder=libx264')
+            if ($x264HelpRes.Code -ne 0 -or (($x264HelpRes.Lines -join ' ') -notmatch '\byuv444p10le\b')) {
+                throw 'libx264 encoder does not advertise 10-bit yuv444p10le support (--bit-depth=all missing).'
             }
+
+            $reqDecoders = @(
+                'libvvdec', 'libxevd', 'libsvtjpegxs', 'libaribcaption', 'libaribb24', 'libcodec2', 'libilbc'
+            )
+            if ($License -eq 'nonfree') {
+                $reqDecoders += 'libmpeghdec'
+            }
+            foreach ($d in $reqDecoders) { Assert-Registration -Lines $decLines -Name $d -Category 'decoder' }
+
+            if (-not $AllowNoVmaf) {
+                Assert-Registration -Lines $fltLines -Name 'libvmaf' -Category 'filter'
+            }
+
+            if (-not $AllowNoWave3) {
+                foreach ($wf in @('flite', 'qrencode', 'quirc', 'lensfun', 'vidstabdetect', 'vidstabtransform', 'frei0r', 'ladspa', 'lv2', 'drawvg')) {
+                    Assert-Registration -Lines $fltLines -Name $wf -Category 'filter'
+                }
+                if (-not $AllowNoOpenColorIO) { Assert-Registration -Lines $fltLines -Name 'ocio' -Category 'filter' }
+                if (-not $AllowNoWhisper)     { Assert-Registration -Lines $fltLines -Name 'whisper' -Category 'filter' }
+                if (-not $AllowNoLibrsvg)     { Assert-Registration -Lines $decLines -Name 'librsvg' -Category 'decoder' }
+                Assert-Registration -Lines $muxLines -Name 'chromaprint' -Category 'muxer'
+                foreach ($wd in @('libcdio', 'caca')) {
+                    Assert-Registration -Lines $devLines -Name $wd -Category 'device'
+                }
+                foreach ($wp in @('rist', 'zmq', 'amqp')) {
+                    Assert-Protocol -Lines $protoLines -Name $wp
+                }
+            }
+
+            $reqHwaccels = @('d3d11va', 'd3d12va', 'dxva2', 'cuda', 'qsv', 'vulkan', 'amf')
+            if (-not $AllowNoWave3) {
+                $reqHwaccels += 'opencl'
+            }
+            $hwJoined = ($hwLines | ForEach-Object { $_.Trim() }) -join ' '
+            foreach ($hw in $reqHwaccels) {
+                if ($hwJoined -notmatch ('\b' + [regex]::Escape($hw) + '\b')) {
+                    throw "Missing hwaccel '$hw' in ffmpeg -hwaccels."
+                }
+            }
+            $vmafTag = if ($AllowNoVmaf) { 'skipped' } else { 'libvmaf' }
+            $wave3Status = if ($AllowNoWave3) { 'skipped' } else { 'OK' }
+            Write-Host ("  [REG OK] Encoders={0} (x264-10bit=OK), Decoders={1}, Filter={2}, Wave3={3}, Hwaccels={4} verified" -f $reqEncoders.Count, $reqDecoders.Count, $vmafTag, $wave3Status, $reqHwaccels.Count)
         }
-        $vmafTag = if ($AllowNoVmaf) { 'skipped' } else { 'libvmaf' }
-        $wave3Status = if ($AllowNoWave3) { 'skipped' } else { 'OK' }
-        Write-Host ("  [REG OK] Encoders={0} (x264-10bit=OK), Decoders={1}, Filter={2}, Wave3={3}, Hwaccels={4} verified" -f $reqEncoders.Count, $reqDecoders.Count, $vmafTag, $wave3Status, $reqHwaccels.Count)
 
         # Check 4: Synthetic lavfi runtime smoke tests
         if (-not $SkipSmokeTests) {
@@ -953,33 +985,40 @@ function Invoke-BuildVerification {
                 if ($rDec.Code -ne 0) { throw "$aacCodec decode verification failed ($($rDec.Code)): $($rDec.Lines -join ' ')" }
                 $smokeResults[$aacResultKey] = "PASS (packets=$($probeJson.streams[0].nb_read_packets))"
 
-                $x265Pix = if ($NoX265_12Bit) { 'yuv420p' } else { 'yuv420p12le' }
-                $c2File = Join-Path $smokeDir 'smoke.c2'
-                $matrix = @(
-                    @{ Name = 'x264';       Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.5', '-c:v', 'libx264', '-f', 'null', '-') },
-                    @{ Name = 'x264_10bit'; Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.5', '-pix_fmt', 'yuv444p10le', '-c:v', 'libx264', '-f', 'null', '-') },
-                    @{ Name = 'x265';       Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.5', '-pix_fmt', $x265Pix, '-c:v', 'libx265', '-f', 'null', '-') },
-                    @{ Name = 'svtav1';     Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.5', '-c:v', 'libsvtav1', '-f', 'null', '-') },
-                    @{ Name = 'rav1e';      Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.5', '-c:v', 'librav1e', '-speed', '10', '-f', 'null', '-') },
-                    @{ Name = 'twolame';    Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=f=440:d=0.5', '-c:a', 'libtwolame', '-f', 'null', '-') },
-                    @{ Name = 'speex';      Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=f=440:r=16000:d=0.5', '-c:a', 'libspeex', '-f', 'null', '-') },
-                    @{ Name = 'codec2';     Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=f=440:r=8000:d=0.5', '-c:a', 'libcodec2', '-f', 'codec2', $c2File) },
-                    @{ Name = 'ilbc';       Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=f=440:r=8000:d=0.5', '-c:a', 'libilbc', '-f', 'null', '-') }
-                )
-                if (-not $AllowNoVmaf) {
-                    $matrix += @{
-                        Name = 'libvmaf_builtin'
-                        Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.2', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.2', '-lavfi', '[0:v][1:v]libvmaf=model=version=vmaf_v0.6.1', '-f', 'null', '-')
-                    }
-                }
-                if (-not $AllowNoWave3) {
-                    $matrix += @(
-                        @{ Name = 'wave3_flite';          Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'flite=text=test:voice=slt', '-t', '0.2', '-f', 'null', '-') },
-                        @{ Name = 'wave3_drawvg';         Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x120:d=0.1', '-vf', "drawvg='moveto 10 10 lineto 100 100 stroke'", '-f', 'null', '-') },
-                        @{ Name = 'wave3_qrencode_quirc'; Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'qrencodesrc=text=test', '-t', '0.1', '-vf', 'quirc', '-f', 'null', '-') },
-                        @{ Name = 'wave3_vidstab';        Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x120:d=0.2', '-vf', 'vidstabdetect=result=vidstab.trf', '-f', 'null', '-') },
-                        @{ Name = 'wave3_chromaprint';    Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=f=440:d=3.0', '-f', 'chromaprint', '-') }
+                if ($isMinimal) {
+                    $matrix = @(
+                        @{ Name = 'minimal_testsrc2'; Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.25', '-c:v', 'mpeg4', '-f', 'null', '-') }
                     )
+                    $x265Pix = 'n/a'
+                } else {
+                    $x265Pix = if ($NoX265_12Bit) { 'yuv420p' } else { 'yuv420p12le' }
+                    $c2File = Join-Path $smokeDir 'smoke.c2'
+                    $matrix = @(
+                        @{ Name = 'x264';       Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.5', '-c:v', 'libx264', '-f', 'null', '-') },
+                        @{ Name = 'x264_10bit'; Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.5', '-pix_fmt', 'yuv444p10le', '-c:v', 'libx264', '-f', 'null', '-') },
+                        @{ Name = 'x265';       Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.5', '-pix_fmt', $x265Pix, '-c:v', 'libx265', '-f', 'null', '-') },
+                        @{ Name = 'svtav1';     Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.5', '-c:v', 'libsvtav1', '-f', 'null', '-') },
+                        @{ Name = 'rav1e';      Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.5', '-c:v', 'librav1e', '-speed', '10', '-f', 'null', '-') },
+                        @{ Name = 'twolame';    Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=f=440:d=0.5', '-c:a', 'libtwolame', '-f', 'null', '-') },
+                        @{ Name = 'speex';      Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=f=440:r=16000:d=0.5', '-c:a', 'libspeex', '-f', 'null', '-') },
+                        @{ Name = 'codec2';     Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=f=440:r=8000:d=0.5', '-c:a', 'libcodec2', '-f', 'codec2', $c2File) },
+                        @{ Name = 'ilbc';       Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=f=440:r=8000:d=0.5', '-c:a', 'libilbc', '-f', 'null', '-') }
+                    )
+                    if (-not $AllowNoVmaf) {
+                        $matrix += @{
+                            Name = 'libvmaf_builtin'
+                            Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.2', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.2', '-lavfi', '[0:v][1:v]libvmaf=model=version=vmaf_v0.6.1', '-f', 'null', '-')
+                        }
+                    }
+                    if (-not $AllowNoWave3) {
+                        $matrix += @(
+                            @{ Name = 'wave3_flite';          Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'flite=text=test:voice=slt', '-t', '0.2', '-f', 'null', '-') },
+                            @{ Name = 'wave3_drawvg';         Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x120:d=0.1', '-vf', "drawvg='moveto 10 10 lineto 100 100 stroke'", '-f', 'null', '-') },
+                            @{ Name = 'wave3_qrencode_quirc'; Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'qrencodesrc=text=test', '-t', '0.1', '-vf', 'quirc', '-f', 'null', '-') },
+                            @{ Name = 'wave3_vidstab';        Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x120:d=0.2', '-vf', 'vidstabdetect=result=vidstab.trf', '-f', 'null', '-') },
+                            @{ Name = 'wave3_chromaprint';    Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=f=440:d=3.0', '-f', 'chromaprint', '-') }
+                        )
+                    }
                 }
                 foreach ($item in $matrix) {
                     $r = Invoke-CleanCli -File $ffExe -Arguments $item.Args -TimeoutMs 180000 -WorkingDirectory $smokeDir
@@ -1040,6 +1079,7 @@ function Invoke-BuildVerification {
         SchemaVersion   = 'clang-windows-verify/2'
         VerifiedAtUtc   = [DateTime]::UtcNow.ToString('o')
         Package         = $Package
+        Profile         = $Profile
         License         = $License
         TargetSource    = $TargetInfo.OriginalTarget
         TargetType      = $TargetInfo.SourceType
@@ -1051,11 +1091,11 @@ function Invoke-BuildVerification {
         RequiredFlagsOk = $requiredFlagsOk
         RegistrationsOk = $registrationsOk
         HasX264_10Bit   = $hasX264_10Bit
-        HasLibvmaf      = if ($checkFfmpeg) { (-not $AllowNoVmaf) } else { $null }
-        HasWave3Parity  = if ($checkFfmpeg) { (-not $AllowNoWave3) } else { $null }
-        HasWhisper      = if ($checkFfmpeg) { ((-not $AllowNoWave3) -and (-not $AllowNoWhisper)) } else { $null }
-        HasLibrsvg      = if ($checkFfmpeg) { ((-not $AllowNoWave3) -and (-not $AllowNoLibrsvg)) } else { $null }
-        HasOpenColorIO  = if ($checkFfmpeg) { ((-not $AllowNoWave3) -and (-not $AllowNoOpenColorIO)) } else { $null }
+        HasLibvmaf      = if ($checkFfmpeg -and (-not $isMinimal)) { (-not $AllowNoVmaf) } else { $null }
+        HasWave3Parity  = if ($checkFfmpeg -and (-not $isMinimal)) { (-not $AllowNoWave3) } else { $null }
+        HasWhisper      = if ($checkFfmpeg -and (-not $isMinimal)) { ((-not $AllowNoWave3) -and (-not $AllowNoWhisper)) } else { $null }
+        HasLibrsvg      = if ($checkFfmpeg -and (-not $isMinimal)) { ((-not $AllowNoWave3) -and (-not $AllowNoLibrsvg)) } else { $null }
+        HasOpenColorIO  = if ($checkFfmpeg -and (-not $isMinimal)) { ((-not $AllowNoWave3) -and (-not $AllowNoOpenColorIO)) } else { $null }
         CuratedShaders  = $shadersInfo
         SmokeTests      = $smokeResults
         Mpv             = $mpvInfo

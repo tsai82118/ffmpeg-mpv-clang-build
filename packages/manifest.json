@@ -1,0 +1,271 @@
+{
+  "schema_version": 1,
+  "channels": {
+    "nightly": {
+      "ffmpeg": {
+        "ref": "master"
+      },
+      "mpv": {
+        "ref": "master"
+      },
+      "libplacebo": {
+        "ref": "master"
+      }
+    },
+    "stable": {
+      "ffmpeg": {
+        "ref": "n9.1"
+      },
+      "mpv": {
+        "ref": "v0.42.0"
+      },
+      "libplacebo": {
+        "ref": "v7.387.0"
+      }
+    }
+  },
+  "profiles": {
+    "minimal": [
+      "zlib",
+      "libiconv",
+      "freetype",
+      "fribidi",
+      "harfbuzz",
+      "libunibreak",
+      "libass",
+      "vulkan-shim-loader",
+      "lcms2",
+      "shaderc",
+      "spirv-cross",
+      "libplacebo",
+      "luajit",
+      "sdl2",
+      "nv-codec-headers",
+      "ffmpeg",
+      "mpv"
+    ]
+  },
+  "packages": {
+    "zlib": {
+      "stage": "scripts.d/05-zlib.sh",
+      "source_type": "git",
+      "repo": "https://github.com/madler/zlib.git",
+      "ref": "v1.4",
+      "license": "Zlib",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "libiconv": {
+      "stage": "scripts.d/10-libiconv.sh",
+      "source_type": "tarball",
+      "url": "https://ftpmirror.gnu.org/gnu/libiconv/libiconv-1.18.tar.gz",
+      "mirrors": [
+        "https://ftp.gnu.org/gnu/libiconv/libiconv-1.18.tar.gz"
+      ],
+      "sha256": "3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8",
+      "license": "LGPL-2.1-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "freetype": {
+      "stage": "scripts.d/15-freetype.sh",
+      "source_type": "git",
+      "repo": "https://github.com/freetype/freetype.git",
+      "ref": "VER-2-15-0",
+      "license": "FTL OR GPL-2.0-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "zlib"
+      ]
+    },
+    "fribidi": {
+      "stage": "scripts.d/16-fribidi.sh",
+      "source_type": "git",
+      "repo": "https://github.com/fribidi/fribidi.git",
+      "ref": "v1.0.18",
+      "license": "LGPL-2.1-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "harfbuzz": {
+      "stage": "scripts.d/17-harfbuzz.sh",
+      "source_type": "git",
+      "repo": "https://github.com/harfbuzz/harfbuzz.git",
+      "ref": "15.2.0",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "freetype"
+      ]
+    },
+    "libunibreak": {
+      "stage": "scripts.d/18-libunibreak.sh",
+      "source_type": "git",
+      "repo": "https://github.com/adah1972/libunibreak.git",
+      "ref": "libunibreak_8_0_1",
+      "license": "Zlib",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "libass": {
+      "stage": "scripts.d/20-libass.sh",
+      "source_type": "git",
+      "repo": "https://github.com/libass/libass.git",
+      "ref": "0.17.5",
+      "license": "ISC",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "freetype",
+        "fribidi",
+        "harfbuzz",
+        "libunibreak"
+      ]
+    },
+    "vulkan-shim-loader": {
+      "stage": "scripts.d/25-vulkan-shim-loader.sh",
+      "source_type": "git",
+      "repo": "https://github.com/BtbN/Vulkan-Shim-Loader.git",
+      "ref": "master",
+      "license": "Apache-2.0",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [],
+      "extra_repos": [
+        {
+          "name": "vulkan-headers",
+          "subdir": "Vulkan-Headers",
+          "repo": "https://github.com/KhronosGroup/Vulkan-Headers.git",
+          "ref": "v1.4.372",
+          "license": "Apache-2.0"
+        }
+      ]
+    },
+    "lcms2": {
+      "stage": "scripts.d/28-lcms2.sh",
+      "source_type": "git",
+      "repo": "https://github.com/mm2/Little-CMS.git",
+      "ref": "lcms2.20",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "shaderc": {
+      "stage": "scripts.d/30-shaderc.sh",
+      "source_type": "git",
+      "repo": "https://github.com/google/shaderc.git",
+      "ref": "v2026.5",
+      "license": "Apache-2.0",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "spirv-cross": {
+      "stage": "scripts.d/32-spirv-cross.sh",
+      "source_type": "git",
+      "repo": "https://github.com/KhronosGroup/SPIRV-Cross.git",
+      "ref": "main",
+      "license": "Apache-2.0",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "libplacebo": {
+      "stage": "scripts.d/35-libplacebo.sh",
+      "source_type": "git",
+      "repo": "https://github.com/haasn/libplacebo.git",
+      "ref": "master",
+      "license": "LGPL-2.1-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "submodules": true,
+      "depends": [
+        "vulkan-shim-loader",
+        "lcms2",
+        "shaderc",
+        "spirv-cross"
+      ]
+    },
+    "luajit": {
+      "stage": "scripts.d/40-luajit.sh",
+      "source_type": "git",
+      "repo": "https://github.com/LuaJIT/LuaJIT.git",
+      "ref": "v2.1",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "sdl2": {
+      "stage": "scripts.d/42-sdl2.sh",
+      "source_type": "git",
+      "repo": "https://github.com/libsdl-org/SDL.git",
+      "ref": "release-2.32.10",
+      "license": "Zlib",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "libiconv"
+      ]
+    },
+    "nv-codec-headers": {
+      "stage": "scripts.d/50-nv-codec-headers.sh",
+      "source_type": "git",
+      "repo": "https://github.com/FFmpeg/nv-codec-headers.git",
+      "ref": "n13.1.15.0",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "ffmpeg": {
+      "stage": "scripts.d/80-ffmpeg.sh",
+      "source_type": "git",
+      "repo": "https://github.com/FFmpeg/FFmpeg.git",
+      "ref": "master",
+      "license": "GPL-3.0-or-later",
+      "gpl_only": true,
+      "nonfree_only": false,
+      "depends": [
+        "zlib",
+        "libiconv",
+        "freetype",
+        "fribidi",
+        "harfbuzz",
+        "libass",
+        "vulkan-shim-loader",
+        "libplacebo",
+        "sdl2",
+        "nv-codec-headers"
+      ]
+    },
+    "mpv": {
+      "stage": "scripts.d/90-mpv.sh",
+      "source_type": "git",
+      "repo": "https://github.com/mpv-player/mpv.git",
+      "ref": "master",
+      "license": "GPL-3.0-or-later",
+      "gpl_only": true,
+      "nonfree_only": false,
+      "depends": [
+        "zlib",
+        "libiconv",
+        "libass",
+        "vulkan-shim-loader",
+        "lcms2",
+        "shaderc",
+        "spirv-cross",
+        "libplacebo",
+        "luajit",
+        "ffmpeg"
+      ]
+    }
+  }
+}

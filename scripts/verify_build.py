@@ -474,51 +474,63 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
                 if leaked:
                     raise RuntimeError(f"GPL license leak detected in ffmpeg.exe -buildconf: {', '.join(leaked)}")
 
-            req_flags = [
-                "--enable-gpl", "--enable-version3",
-                "--enable-libx264", "--enable-libx265", "--enable-libsvtav1", "--enable-libaom",
-                "--enable-libdav1d", "--enable-librav1e", "--enable-libvvenc", "--enable-libvvdec",
-                "--enable-liboapv", "--enable-libxeve", "--enable-libxevd", "--enable-libsvtjpegxs",
-                "--enable-libkvazaar", "--enable-libopenh264", "--enable-liblc3", "--enable-libopenjpeg",
-                "--enable-libaribcaption", "--enable-libaribb24", "--enable-libplacebo",
-                "--enable-avisynth", "--enable-vapoursynth", "--enable-amf", "--enable-libvpl",
-                "--enable-nvenc", "--enable-nvdec", "--enable-cuda-llvm",
-            ]
-            if args.license == "nonfree":
-                req_flags.extend([
-                    "--enable-nonfree", "--enable-libfdk-aac",
-                    "--enable-libfdk-xhe-aac", "--enable-libmpeghdec",
-                ])
-            if not args.allow_no_lto:
-                req_flags.append("--enable-lto=thin")
-            if not args.allow_no_vmaf:
-                req_flags.append("--enable-libvmaf")
-            if args.expect_wave3:
-                req_flags.extend([
-                    "--enable-gmp", "--enable-libcurl", "--enable-frei0r", "--enable-ladspa",
-                    "--enable-opencl", "--enable-libvidstab", "--enable-libqrencode", "--enable-libquirc",
-                    "--enable-chromaprint", "--enable-librist", "--enable-libzmq", "--enable-librabbitmq",
-                    "--enable-libcaca", "--enable-libcdio", "--enable-libflite", "--enable-lv2",
-                    "--enable-cairo", "--enable-liblensfun",
-                ])
-                if not args.allow_no_librsvg:
-                    req_flags.append("--enable-librsvg")
-                if not args.allow_no_opencolorio:
-                    req_flags.append("--enable-libopencolorio")
-                if not args.allow_no_whisper:
-                    req_flags.append("--enable-whisper")
+            if args.profile == "minimal":
+                req_flags = [
+                    "--enable-gpl", "--enable-version3",
+                    "--enable-libass", "--enable-libplacebo", "--enable-vulkan",
+                    "--enable-d3d11va", "--enable-d3d12va", "--enable-dxva2",
+                    "--enable-nvenc", "--enable-nvdec", "--enable-cuda-llvm", "--enable-sdl2",
+                ]
+                if args.license == "nonfree":
+                    req_flags.append("--enable-nonfree")
+                if not args.allow_no_lto:
+                    req_flags.append("--enable-lto=thin")
+            else:
+                req_flags = [
+                    "--enable-gpl", "--enable-version3",
+                    "--enable-libx264", "--enable-libx265", "--enable-libsvtav1", "--enable-libaom",
+                    "--enable-libdav1d", "--enable-librav1e", "--enable-libvvenc", "--enable-libvvdec",
+                    "--enable-liboapv", "--enable-libxeve", "--enable-libxevd", "--enable-libsvtjpegxs",
+                    "--enable-libkvazaar", "--enable-libopenh264", "--enable-liblc3", "--enable-libopenjpeg",
+                    "--enable-libaribcaption", "--enable-libaribb24", "--enable-libplacebo",
+                    "--enable-avisynth", "--enable-vapoursynth", "--enable-amf", "--enable-libvpl",
+                    "--enable-nvenc", "--enable-nvdec", "--enable-cuda-llvm",
+                ]
+                if args.license == "nonfree":
+                    req_flags.extend([
+                        "--enable-nonfree", "--enable-libfdk-aac",
+                        "--enable-libfdk-xhe-aac", "--enable-libmpeghdec",
+                    ])
+                if not args.allow_no_lto:
+                    req_flags.append("--enable-lto=thin")
+                if not args.allow_no_vmaf:
+                    req_flags.append("--enable-libvmaf")
+                if args.expect_wave3:
+                    req_flags.extend([
+                        "--enable-gmp", "--enable-libcurl", "--enable-frei0r", "--enable-ladspa",
+                        "--enable-opencl", "--enable-libvidstab", "--enable-libqrencode", "--enable-libquirc",
+                        "--enable-chromaprint", "--enable-librist", "--enable-libzmq", "--enable-librabbitmq",
+                        "--enable-libcaca", "--enable-libcdio", "--enable-libflite", "--enable-lv2",
+                        "--enable-cairo", "--enable-liblensfun",
+                    ])
+                    if not args.allow_no_librsvg:
+                        req_flags.append("--enable-librsvg")
+                    if not args.allow_no_opencolorio:
+                        req_flags.append("--enable-libopencolorio")
+                    if not args.allow_no_whisper:
+                        req_flags.append("--enable-whisper")
             missing_flags = [f for f in req_flags if not re.search(r"(?<!\S)" + re.escape(f) + r"(?!\S)", bc_text)]
             if missing_flags:
                 raise RuntimeError(f"Missing flag(s) in ffmpeg.exe -buildconf: {', '.join(missing_flags)}")
-            print(f"  [WINE CONF OK] All {len(req_flags)} configure flags present (license={args.license})")
+            print(f"  [WINE CONF OK] All {len(req_flags)} configure flags present (license={args.license}, profile={args.profile})")
 
             # 3. Registrations
             enc_lines   = (run_exe("ffmpeg.exe", ["-hide_banner", "-encoders"]).stdout).splitlines()
             dec_lines   = (run_exe("ffmpeg.exe", ["-hide_banner", "-decoders"]).stdout).splitlines()
             flt_lines   = (run_exe("ffmpeg.exe", ["-hide_banner", "-filters"]).stdout).splitlines()
-            mux_lines   = (run_exe("ffmpeg.exe", ["-hide_banner", "-muxers"]).stdout).splitlines() if args.expect_wave3 else []
-            dev_lines   = (run_exe("ffmpeg.exe", ["-hide_banner", "-devices"]).stdout).splitlines() if args.expect_wave3 else []
-            proto_lines = (run_exe("ffmpeg.exe", ["-hide_banner", "-protocols"]).stdout).splitlines() if args.expect_wave3 else []
+            mux_lines   = (run_exe("ffmpeg.exe", ["-hide_banner", "-muxers"]).stdout).splitlines() if (args.profile == "full" and args.expect_wave3) else []
+            dev_lines   = (run_exe("ffmpeg.exe", ["-hide_banner", "-devices"]).stdout).splitlines() if (args.profile == "full" and args.expect_wave3) else []
+            proto_lines = (run_exe("ffmpeg.exe", ["-hide_banner", "-protocols"]).stdout).splitlines() if (args.profile == "full" and args.expect_wave3) else []
             hw_lines    = (run_exe("ffmpeg.exe", ["-hide_banner", "-hwaccels"]).stdout).splitlines()
 
             if args.license == "gpl":
@@ -528,62 +540,71 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
                 if has_registration(dec_lines, "libmpeghdec"):
                     raise RuntimeError("GPL license leak: forbidden non-free decoder 'libmpeghdec' registered!")
 
-            req_encoders = [
-                "libx264", "libx265", "libsvtav1", "librav1e",
-                "libvvenc", "liboapv", "libxeve", "libsvtjpegxs", "libkvazaar", "libopenh264",
-                "liblc3", "libtwolame", "libshine", "libcodec2", "libilbc",
-            ]
-            if args.license == "nonfree":
-                req_encoders = ["libfdk_aac", "libfdk_xhe_aac"] + req_encoders
-            for enc in req_encoders:
-                assert_registration(enc_lines, enc, "encoder")
-
-            x264_h = run_exe("ffmpeg.exe", ["-hide_banner", "-h", "encoder=libx264"])
-            if x264_h.returncode != 0 or not re.search(r"\byuv444p10le\b", x264_h.stdout):
-                raise RuntimeError("libx264 encoder does not advertise 10-bit yuv444p10le (--bit-depth=all missing).")
-
-            req_decoders = [
-                "libvvdec", "libxevd", "libsvtjpegxs",
-                "libaribcaption", "libaribb24", "libcodec2", "libilbc",
-            ]
-            if args.license == "nonfree":
-                req_decoders.append("libmpeghdec")
-            for dec in req_decoders:
-                assert_registration(dec_lines, dec, "decoder")
-
-            if not args.allow_no_vmaf:
-                assert_registration(flt_lines, "libvmaf", "filter")
-
-            if args.expect_wave3:
-                for flt in (
-                    "flite", "qrencode", "quirc", "lensfun", "vidstabdetect",
-                    "vidstabtransform", "frei0r", "ladspa", "lv2", "drawvg",
-                ):
+            if args.profile == "minimal":
+                for flt in ("ass", "libplacebo"):
                     assert_registration(flt_lines, flt, "filter")
-                if not args.allow_no_opencolorio:
-                    assert_registration(flt_lines, "ocio", "filter")
-                if not args.allow_no_whisper:
-                    assert_registration(flt_lines, "whisper", "filter")
-                if not args.allow_no_librsvg:
-                    assert_registration(dec_lines, "librsvg", "decoder")
-                assert_registration(mux_lines, "chromaprint", "muxer")
-                for dev in ("libcdio", "caca"):
-                    assert_registration(dev_lines, dev, "device")
-                for proto in ("rist", "zmq", "amqp"):
-                    assert_protocol(proto_lines, proto)
+                hw_joined = " ".join(ln.strip() for ln in hw_lines)
+                for hw in ("d3d11va", "d3d12va", "dxva2", "vulkan", "cuda"):
+                    if not re.search(rf"\b{re.escape(hw)}\b", hw_joined):
+                        raise RuntimeError(f"Missing hwaccel '{hw}' in ffmpeg -hwaccels.")
+                print("  [WINE REG OK] Minimal filters (ass, libplacebo) and hwaccels verified")
+            else:
+                req_encoders = [
+                    "libx264", "libx265", "libsvtav1", "librav1e",
+                    "libvvenc", "liboapv", "libxeve", "libsvtjpegxs", "libkvazaar", "libopenh264",
+                    "liblc3", "libtwolame", "libshine", "libcodec2", "libilbc",
+                ]
+                if args.license == "nonfree":
+                    req_encoders = ["libfdk_aac", "libfdk_xhe_aac"] + req_encoders
+                for enc in req_encoders:
+                    assert_registration(enc_lines, enc, "encoder")
 
-            hw_joined = " ".join(ln.strip() for ln in hw_lines)
-            req_hw = ["d3d11va", "d3d12va", "dxva2", "cuda", "qsv", "vulkan", "amf"]
-            if args.expect_wave3:
-                req_hw.append("opencl")
-            for hw in req_hw:
-                if not re.search(rf"\b{re.escape(hw)}\b", hw_joined):
-                    raise RuntimeError(f"Missing hwaccel '{hw}' in ffmpeg -hwaccels.")
-            print(
-                f"  [WINE REG OK] Encoders (x264-10bit=OK), Decoders, "
-                f"{'libvmaf, ' if not args.allow_no_vmaf else ''}"
-                f"{'Wave3-Parity, ' if args.expect_wave3 else ''}Hwaccels verified"
-            )
+                x264_h = run_exe("ffmpeg.exe", ["-hide_banner", "-h", "encoder=libx264"])
+                if x264_h.returncode != 0 or not re.search(r"\byuv444p10le\b", x264_h.stdout):
+                    raise RuntimeError("libx264 encoder does not advertise 10-bit yuv444p10le (--bit-depth=all missing).")
+
+                req_decoders = [
+                    "libvvdec", "libxevd", "libsvtjpegxs",
+                    "libaribcaption", "libaribb24", "libcodec2", "libilbc",
+                ]
+                if args.license == "nonfree":
+                    req_decoders.append("libmpeghdec")
+                for dec in req_decoders:
+                    assert_registration(dec_lines, dec, "decoder")
+
+                if not args.allow_no_vmaf:
+                    assert_registration(flt_lines, "libvmaf", "filter")
+
+                if args.expect_wave3:
+                    for flt in (
+                        "flite", "qrencode", "quirc", "lensfun", "vidstabdetect",
+                        "vidstabtransform", "frei0r", "ladspa", "lv2", "drawvg",
+                    ):
+                        assert_registration(flt_lines, flt, "filter")
+                    if not args.allow_no_opencolorio:
+                        assert_registration(flt_lines, "ocio", "filter")
+                    if not args.allow_no_whisper:
+                        assert_registration(flt_lines, "whisper", "filter")
+                    if not args.allow_no_librsvg:
+                        assert_registration(dec_lines, "librsvg", "decoder")
+                    assert_registration(mux_lines, "chromaprint", "muxer")
+                    for dev in ("libcdio", "caca"):
+                        assert_registration(dev_lines, dev, "device")
+                    for proto in ("rist", "zmq", "amqp"):
+                        assert_protocol(proto_lines, proto)
+
+                hw_joined = " ".join(ln.strip() for ln in hw_lines)
+                req_hw = ["d3d11va", "d3d12va", "dxva2", "cuda", "qsv", "vulkan", "amf"]
+                if args.expect_wave3:
+                    req_hw.append("opencl")
+                for hw in req_hw:
+                    if not re.search(rf"\b{re.escape(hw)}\b", hw_joined):
+                        raise RuntimeError(f"Missing hwaccel '{hw}' in ffmpeg -hwaccels.")
+                print(
+                    f"  [WINE REG OK] Encoders (x264-10bit=OK), Decoders, "
+                    f"{'libvmaf, ' if not args.allow_no_vmaf else ''}"
+                    f"{'Wave3-Parity, ' if args.expect_wave3 else ''}Hwaccels verified"
+                )
 
             # 4. Synthetic lavfi smoke tests
             aac_codec = "libfdk_aac" if args.license == "nonfree" else "aac"
@@ -617,33 +638,38 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
                 raise RuntimeError(f"Wine {aac_codec} decode failed ({r_dec.returncode}): {r_dec.stderr}")
             smoke_results[aac_result_key] = f"PASS (packets={streams[0]['nb_read_packets']})"
 
-            x265_pix = "yuv420p" if args.no_x265_12bit else "yuv420p12le"
-            matrix = [
-                ("x264",       ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.5", "-c:v", "libx264", "-f", "null", "-"]),
-                ("x264_10bit", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.5", "-pix_fmt", "yuv444p10le", "-c:v", "libx264", "-f", "null", "-"]),
-                ("x265",       ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.5", "-pix_fmt", x265_pix, "-c:v", "libx265", "-f", "null", "-"]),
-                ("svtav1",     ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.5", "-c:v", "libsvtav1", "-f", "null", "-"]),
-                ("rav1e",      ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.5", "-c:v", "librav1e", "-speed", "10", "-f", "null", "-"]),
-                ("twolame",    ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=0.5", "-c:a", "libtwolame", "-f", "null", "-"]),
-                ("speex",      ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:r=16000:d=0.5", "-c:a", "libspeex", "-f", "null", "-"]),
-                ("codec2",     ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:r=8000:d=0.5", "-c:a", "libcodec2", "-f", "codec2", "smoke.c2"]),
-                ("ilbc",       ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:r=8000:d=0.5", "-c:a", "libilbc", "-f", "null", "-"]),
-            ]
-            if not args.allow_no_vmaf:
-                matrix.append((
-                    "libvmaf_builtin",
-                    ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.2",
-                     "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.2",
-                     "-lavfi", "[0:v][1:v]libvmaf=model=version=vmaf_v0.6.1", "-f", "null", "-"],
-                ))
-            if args.expect_wave3:
-                matrix.extend([
-                    ("wave3_flite",          ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "flite=text=test:voice=slt", "-t", "0.2", "-f", "null", "-"]),
-                    ("wave3_drawvg",         ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x120:d=0.1", "-vf", "drawvg='moveto 10 10 lineto 100 100 stroke'", "-f", "null", "-"]),
-                    ("wave3_qrencode_quirc", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "qrencodesrc=text=test", "-t", "0.1", "-vf", "quirc", "-f", "null", "-"]),
-                    ("wave3_vidstab",        ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x120:d=0.2", "-vf", "vidstabdetect=result=vidstab.trf", "-f", "null", "-"]),
-                    ("wave3_chromaprint",    ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=3.0", "-f", "chromaprint", "-"]),
-                ])
+            if args.profile == "minimal":
+                matrix = [
+                    ("minimal_testsrc2", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.25", "-c:v", "mpeg4", "-f", "null", "-"]),
+                ]
+            else:
+                x265_pix = "yuv420p" if args.no_x265_12bit else "yuv420p12le"
+                matrix = [
+                    ("x264",       ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.5", "-c:v", "libx264", "-f", "null", "-"]),
+                    ("x264_10bit", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.5", "-pix_fmt", "yuv444p10le", "-c:v", "libx264", "-f", "null", "-"]),
+                    ("x265",       ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.5", "-pix_fmt", x265_pix, "-c:v", "libx265", "-f", "null", "-"]),
+                    ("svtav1",     ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.5", "-c:v", "libsvtav1", "-f", "null", "-"]),
+                    ("rav1e",      ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.5", "-c:v", "librav1e", "-speed", "10", "-f", "null", "-"]),
+                    ("twolame",    ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=0.5", "-c:a", "libtwolame", "-f", "null", "-"]),
+                    ("speex",      ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:r=16000:d=0.5", "-c:a", "libspeex", "-f", "null", "-"]),
+                    ("codec2",     ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:r=8000:d=0.5", "-c:a", "libcodec2", "-f", "codec2", "smoke.c2"]),
+                    ("ilbc",       ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:r=8000:d=0.5", "-c:a", "libilbc", "-f", "null", "-"]),
+                ]
+                if not args.allow_no_vmaf:
+                    matrix.append((
+                        "libvmaf_builtin",
+                        ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.2",
+                         "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.2",
+                         "-lavfi", "[0:v][1:v]libvmaf=model=version=vmaf_v0.6.1", "-f", "null", "-"],
+                    ))
+                if args.expect_wave3:
+                    matrix.extend([
+                        ("wave3_flite",          ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "flite=text=test:voice=slt", "-t", "0.2", "-f", "null", "-"]),
+                        ("wave3_drawvg",         ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x120:d=0.1", "-vf", "drawvg='moveto 10 10 lineto 100 100 stroke'", "-f", "null", "-"]),
+                        ("wave3_qrencode_quirc", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "qrencodesrc=text=test", "-t", "0.1", "-vf", "quirc", "-f", "null", "-"]),
+                        ("wave3_vidstab",        ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x120:d=0.2", "-vf", "vidstabdetect=result=vidstab.trf", "-f", "null", "-"]),
+                        ("wave3_chromaprint",    ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=3.0", "-f", "chromaprint", "-"]),
+                    ])
             for test_name, test_args in matrix:
                 rt = run_exe("ffmpeg.exe", test_args, timeout=180)
                 if rt.returncode != 0:
@@ -693,6 +719,7 @@ def main() -> int:
     parser.add_argument("--mingw-prefix", type=Path, help="Path to MinGW sysroot prefix (checks x264_config.h)")
     parser.add_argument("--license", choices=["gpl", "nonfree"], default="gpl", help="Expected license tier (default: gpl)")
     parser.add_argument("--package", choices=["combined", "ffmpeg", "mpv"], default="combined", help="Archive scope (default: combined)")
+    parser.add_argument("--profile", choices=["full", "minimal"], default="full", help="Verification feature profile (default: full)")
     parser.add_argument("--expect-curated-shaders", action="store_true", help="Verify 25 curated license-audited shaders, clean mpv.conf, and LICENSES/shaders/")
     parser.add_argument("--no-mpv", action="store_true", help="Do not require mpv.exe / mpv.com")
     parser.add_argument("--allow-no-cfg", action="store_true", help="Do not require GUARD_CF and validated Load Config metadata")
@@ -827,38 +854,49 @@ def main() -> int:
                 if leaked_cfg:
                     raise RuntimeError(f"GPL license leak detected in {args.config_mak}: {', '.join(leaked_cfg)}")
 
-            required_cfg = [
-                "CONFIG_GPL", "CONFIG_VERSION3",
-                "CONFIG_LIBX264", "CONFIG_LIBX265", "CONFIG_LIBSVTAV1", "CONFIG_LIBAOM",
-                "CONFIG_LIBDAV1D", "CONFIG_LIBRAV1E", "CONFIG_LIBVVENC", "CONFIG_LIBVVDEC",
-                "CONFIG_LIBOAPV", "CONFIG_LIBXEVE", "CONFIG_LIBXEVD", "CONFIG_LIBSVTJPEGXS",
-                "CONFIG_LIBKVAZAAR", "CONFIG_LIBOPENH264", "CONFIG_LIBLC3", "CONFIG_LIBOPENJPEG",
-                "CONFIG_LIBARIBCAPTION", "CONFIG_LIBARIBB24", "CONFIG_LIBPLACEBO",
-                "CONFIG_LIBZIMG", "CONFIG_LIBSOXR", "CONFIG_LIBJXL", "CONFIG_OPENSSL",
-                "CONFIG_AVISYNTH", "CONFIG_VAPOURSYNTH", "CONFIG_AMF", "CONFIG_LIBVPL",
-                "CONFIG_FFNVCODEC", "CONFIG_NVENC", "CONFIG_NVDEC", "CONFIG_CUDA_LLVM", "CONFIG_VULKAN",
-            ]
-            if args.license == "nonfree":
-                required_cfg.extend([
-                    "CONFIG_NONFREE", "CONFIG_LIBFDK_AAC",
-                    "CONFIG_LIBFDK_XHE_AAC", "CONFIG_LIBMPEGHDEC",
-                ])
-            if not args.allow_no_vmaf:
-                required_cfg.append("CONFIG_LIBVMAF")
-            if args.expect_wave3:
-                required_cfg.extend([
-                    "CONFIG_GMP", "CONFIG_LIBCURL", "CONFIG_FREI0R", "CONFIG_LADSPA",
-                    "CONFIG_OPENCL", "CONFIG_LIBVIDSTAB", "CONFIG_LIBQRENCODE", "CONFIG_LIBQUIRC",
-                    "CONFIG_CHROMAPRINT", "CONFIG_LIBRIST", "CONFIG_LIBZMQ", "CONFIG_LIBRABBITMQ",
-                    "CONFIG_LIBCACA", "CONFIG_LIBCDIO", "CONFIG_LIBFLITE", "CONFIG_LV2",
-                    "CONFIG_CAIRO", "CONFIG_LIBLENSFUN",
-                ])
-                if not args.allow_no_librsvg:
-                    required_cfg.append("CONFIG_LIBRSVG")
-                if not args.allow_no_opencolorio:
-                    required_cfg.append("CONFIG_LIBOPENCOLORIO")
-                if not args.allow_no_whisper:
-                    required_cfg.append("CONFIG_WHISPER")
+            if args.profile == "minimal":
+                required_cfg = [
+                    "CONFIG_GPL", "CONFIG_VERSION3",
+                    "CONFIG_LIBASS", "CONFIG_LIBFREETYPE", "CONFIG_LIBFRIBIDI", "CONFIG_LIBHARFBUZZ",
+                    "CONFIG_LIBPLACEBO", "CONFIG_VULKAN",
+                    "CONFIG_D3D11VA", "CONFIG_D3D12VA", "CONFIG_DXVA2",
+                    "CONFIG_NVENC", "CONFIG_NVDEC", "CONFIG_CUDA_LLVM", "CONFIG_SDL2",
+                ]
+                if args.license == "nonfree":
+                    required_cfg.append("CONFIG_NONFREE")
+            else:
+                required_cfg = [
+                    "CONFIG_GPL", "CONFIG_VERSION3",
+                    "CONFIG_LIBX264", "CONFIG_LIBX265", "CONFIG_LIBSVTAV1", "CONFIG_LIBAOM",
+                    "CONFIG_LIBDAV1D", "CONFIG_LIBRAV1E", "CONFIG_LIBVVENC", "CONFIG_LIBVVDEC",
+                    "CONFIG_LIBOAPV", "CONFIG_LIBXEVE", "CONFIG_LIBXEVD", "CONFIG_LIBSVTJPEGXS",
+                    "CONFIG_LIBKVAZAAR", "CONFIG_LIBOPENH264", "CONFIG_LIBLC3", "CONFIG_LIBOPENJPEG",
+                    "CONFIG_LIBARIBCAPTION", "CONFIG_LIBARIBB24", "CONFIG_LIBPLACEBO",
+                    "CONFIG_LIBZIMG", "CONFIG_LIBSOXR", "CONFIG_LIBJXL", "CONFIG_OPENSSL",
+                    "CONFIG_AVISYNTH", "CONFIG_VAPOURSYNTH", "CONFIG_AMF", "CONFIG_LIBVPL",
+                    "CONFIG_FFNVCODEC", "CONFIG_NVENC", "CONFIG_NVDEC", "CONFIG_CUDA_LLVM", "CONFIG_VULKAN",
+                ]
+                if args.license == "nonfree":
+                    required_cfg.extend([
+                        "CONFIG_NONFREE", "CONFIG_LIBFDK_AAC",
+                        "CONFIG_LIBFDK_XHE_AAC", "CONFIG_LIBMPEGHDEC",
+                    ])
+                if not args.allow_no_vmaf:
+                    required_cfg.append("CONFIG_LIBVMAF")
+                if args.expect_wave3:
+                    required_cfg.extend([
+                        "CONFIG_GMP", "CONFIG_LIBCURL", "CONFIG_FREI0R", "CONFIG_LADSPA",
+                        "CONFIG_OPENCL", "CONFIG_LIBVIDSTAB", "CONFIG_LIBQRENCODE", "CONFIG_LIBQUIRC",
+                        "CONFIG_CHROMAPRINT", "CONFIG_LIBRIST", "CONFIG_LIBZMQ", "CONFIG_LIBRABBITMQ",
+                        "CONFIG_LIBCACA", "CONFIG_LIBCDIO", "CONFIG_LIBFLITE", "CONFIG_LV2",
+                        "CONFIG_CAIRO", "CONFIG_LIBLENSFUN",
+                    ])
+                    if not args.allow_no_librsvg:
+                        required_cfg.append("CONFIG_LIBRSVG")
+                    if not args.allow_no_opencolorio:
+                        required_cfg.append("CONFIG_LIBOPENCOLORIO")
+                    if not args.allow_no_whisper:
+                        required_cfg.append("CONFIG_WHISPER")
 
             missing_cfg = []
             for key in required_cfg:
@@ -929,19 +967,20 @@ def main() -> int:
                 "BuilderFormat": "ffmpeg-builder/2",
                 "Target": "win64",
                 "Package": args.package,
+                "Profile": args.profile,
                 "License": args.license,
                 "Variant": f"{args.license}-clang",
                 "GccArch": args.gcc_arch,
                 "FFmpegRef": args.ffmpeg_ref,
                 "FFmpegCommit": args.ffmpeg_commit,
-                "RecipeCommit": args.recipe_commit,
+                "ManifestSha256": args.manifest_sha256,
                 "ToolchainDigest": args.toolchain_digest,
                 "FullLtoTier": args.full_lto_tier,
                 "FullLtoCPackages": [item for item in args.full_lto_c_pkgs.split(",") if item],
                 "FullLtoRustPackages": [item for item in args.full_lto_rust_pkgs.split(",") if item],
                 "OptimizationProfile": args.opt_profile,
-                "HasLibvmaf": (not args.allow_no_vmaf) if args.package in ("combined", "ffmpeg") else None,
-                "HasWave3Parity": bool(args.expect_wave3) if args.package in ("combined", "ffmpeg") else None,
+                "HasLibvmaf": (not args.allow_no_vmaf) if (args.package in ("combined", "ffmpeg") and args.profile == "full") else None,
+                "HasWave3Parity": bool(args.expect_wave3) if (args.package in ("combined", "ffmpeg") and args.profile == "full") else None,
                 "X264BitDepthMultilib": x264_multilib_ok,
                 "CuratedShaders": shaders_info,
                 "RuntimeVerified": bool(wine_res.get("Verified")),

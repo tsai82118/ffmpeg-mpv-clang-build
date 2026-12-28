@@ -1,0 +1,364 @@
+name: M1 Clean-Room Minimal Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Release channel from packages/manifest.json (nightly tracks master, stable tracks nX.Y / vX.Y.Z)"
+        type: choice
+        options:
+          - nightly
+          - stable
+        default: nightly
+      archs:
+        description: "Target Windows x64 architectures to build"
+        type: choice
+        options:
+          - both
+          - x86-64-v3
+          - x86-64
+        default: both
+      ffmpeg_ref:
+        description: "Optional explicit FFmpeg git ref override (empty = channel default)"
+        type: string
+        default: ""
+      mpv_ref:
+        description: "Optional explicit mpv git ref override (empty = channel default)"
+        type: string
+        default: ""
+      toolchain_ref:
+        description: "Empty uses toolchain.lock.json; latest resolves once; or provide sha256:<64 hex>"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m1-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Validate Manifest & Pin Upstream Revisions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      channel: ${{ steps.pin.outputs.channel }}
+      matrix: ${{ steps.pin.outputs.matrix }}
+      stamp: ${{ steps.pin.outputs.stamp }}
+      image_repo: ${{ steps.tc.outputs.image_repo }}
+      toolchain_digest: ${{ steps.tc.outputs.toolchain_digest }}
+      clang_version: ${{ steps.tc.outputs.clang_version }}
+      manifest_sha256: ${{ steps.pin.outputs.manifest_sha256 }}
+      ffmpeg_ref: ${{ steps.pin.outputs.ffmpeg_ref }}
+      ffmpeg_commit: ${{ steps.pin.outputs.ffmpeg_commit }}
+      mpv_ref: ${{ steps.pin.outputs.mpv_ref }}
+      mpv_commit: ${{ steps.pin.outputs.mpv_commit }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve immutable toolchain digest from lockfile
+        id: tc
+        env:
+          INPUT_TOOLCHAIN_REF: ${{ inputs.toolchain_ref }}
+          GH_REPOSITORY: ${{ github.repository }}
+        run: |
+          mapfile -t LOCK_FIELDS < <(python3 - <<'PY_LOCK'
+          import json, os, re, sys
+          lock = json.load(open("toolchain.lock.json", encoding="utf-8"))
+          repo = os.environ["GH_REPOSITORY"].lower()
+          expected_repo = f"ghcr.io/{repo}/toolchain"
+          image_repo = str(lock.get("image_repo", ""))
+          digest = str(lock.get("image_digest", ""))
+          clang_ver = str(lock.get("clang_version", ""))
+          if image_repo != expected_repo:
+              raise SystemExit(f"ERROR: Unexpected image_repo in toolchain.lock.json: {image_repo!r} != {expected_repo!r}")
+          if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+              raise SystemExit("ERROR: Invalid image_digest in toolchain.lock.json")
+          if not re.fullmatch(r"[0-9]{1,3}", clang_ver):
+              raise SystemExit("ERROR: Invalid clang_version in toolchain.lock.json")
+          print(image_repo)
+          print(digest)
+          print(clang_ver)
+          PY_LOCK
+          )
+          IMAGE_REPO="${LOCK_FIELDS[0]}"
+          LOCK_DIGEST="${LOCK_FIELDS[1]}"
+          CLANG_VER="${LOCK_FIELDS[2]}"
+          case "$INPUT_TOOLCHAIN_REF" in
+            "") TOOLCHAIN_DIGEST="$LOCK_DIGEST" ;;
+            latest)
+              TOOLCHAIN_DIGEST="$(docker buildx imagetools inspect "${IMAGE_REPO}:latest" | awk '$1 == "Digest:" && !found { print $2; found=1 }')"
+              ;;
+            sha256:*) TOOLCHAIN_DIGEST="$INPUT_TOOLCHAIN_REF" ;;
+            *) echo "ERROR: Invalid toolchain_ref input" >&2; exit 2 ;;
+          esac
+          if [[ ! "$TOOLCHAIN_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "ERROR: Could not resolve immutable toolchain digest: $TOOLCHAIN_DIGEST" >&2
+            exit 1
+          fi
+          {
+            printf 'image_repo=%s\n' "$IMAGE_REPO"
+            printf 'toolchain_digest=%s\n' "$TOOLCHAIN_DIGEST"
+            printf 'clang_version=%s\n' "$CLANG_VER"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Validate manifest and pin upstream commit SHAs
+        id: pin
+        env:
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_ARCHS: ${{ inputs.archs }}
+          INPUT_FFMPEG_REF: ${{ inputs.ffmpeg_ref }}
+          INPUT_MPV_REF: ${{ inputs.mpv_ref }}
+        run: |
+          CHANNEL="${INPUT_CHANNEL:-nightly}"
+          if [[ "$CHANNEL" != "nightly" && "$CHANNEL" != "stable" ]]; then
+            echo "ERROR: Invalid channel: $CHANNEL" >&2
+            exit 2
+          fi
+          case "${INPUT_ARCHS:-both}" in
+            both) MATRIX_JSON='["x86-64-v3","x86-64"]' ;;
+            x86-64-v3) MATRIX_JSON='["x86-64-v3"]' ;;
+            x86-64) MATRIX_JSON='["x86-64"]' ;;
+            *) echo "ERROR: Invalid archs: $INPUT_ARCHS" >&2; exit 2 ;;
+          esac
+          STAMP="$(date -u +%Y%m%d-%H%M)"
+          mkdir -p /tmp/m1-pin
+          python3 -u scripts/build_diagnostics.py run m1-resolve \
+            python3 scripts/manifest_tool.py resolve-commits \
+            --manifest packages/manifest.json \
+            --profile minimal \
+            --channel "$CHANNEL" \
+            --license gpl \
+            --ffmpeg-ref "$INPUT_FFMPEG_REF" \
+            --mpv-ref "$INPUT_MPV_REF" \
+            --out /tmp/m1-pin/pinned.json \
+            --github-output "$GITHUB_OUTPUT"
+          {
+            printf 'channel=%s\n' "$CHANNEL"
+            printf 'matrix=%s\n' "$MATRIX_JSON"
+            printf 'stamp=%s\n' "$STAMP"
+          } >> "$GITHUB_OUTPUT"
+          cat /tmp/m1-pin/pinned.json
+
+      - name: Upload pinned manifest artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: m1-pinned-manifest
+          path: /tmp/m1-pin/pinned.json
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    name: Build & Verify (${{ matrix.arch }})
+    needs: [resolve]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJson(needs.resolve.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Identify build runner
+        run: python3 -B scripts/build_metrics.py runner || echo '[runner] unavailable'
+
+      - name: Free runner disk space
+        run: |
+          set -eo pipefail
+          start=$SECONDS
+          df -h /
+          delete_start=$SECONDS
+          cleanup_rc=0
+          # shellcheck disable=SC2016
+          printf '%s\0' \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/share/boost \
+            /usr/local/.ghcup |
+            xargs -0 -n 1 -P 2 bash -c '
+              rc=0
+              sudo rm -rf -- "$1" || rc=$?
+              printf "[cleanup] path=%s elapsed_s=%s exit=%s\n" "$1" "$SECONDS" "$rc"
+              exit "$rc"
+            ' _ || cleanup_rc=$?
+          prune_start=$SECONDS
+          prune_rc=0
+          sudo docker image prune -af || prune_rc=$?
+          prune_s=$((SECONDS-prune_start))
+          df -h /
+          echo "[cleanup] workers=2 delete_s=$((prune_start-delete_start)) delete_exit=$cleanup_rc docker_prune_s=$prune_s prune_exit=$prune_rc total_s=$((SECONDS-start))"
+          exit "$cleanup_rc"
+
+      - name: Configure 6 GB swapfile
+        run: |
+          swapon --show || true
+          if [[ ! -f /swapfile-ci ]]; then
+            sudo fallocate -l 6G /swapfile-ci || sudo dd if=/dev/zero of=/swapfile-ci bs=1M count=6144 status=none
+            sudo chmod 600 /swapfile-ci
+            sudo mkswap /swapfile-ci
+            sudo swapon /swapfile-ci
+          fi
+          swapon --show
+          free -h
+
+      - name: Download pinned manifest artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: m1-pinned-manifest
+          path: /tmp/m1-pin
+
+      - name: Restore ccache (${{ matrix.arch }})
+        id: restore-ccache
+        uses: actions/cache/restore@v6
+        with:
+          path: /tmp/ccache
+          key: ccache-m1-clang${{ needs.resolve.outputs.clang_version }}-${{ matrix.arch }}-${{ needs.resolve.outputs.channel }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-m1-clang${{ needs.resolve.outputs.clang_version }}-${{ matrix.arch }}-${{ needs.resolve.outputs.channel }}-
+            ccache-m1-clang${{ needs.resolve.outputs.clang_version }}-${{ matrix.arch }}-
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull locked toolchain container image
+        env:
+          IMAGE: ${{ needs.resolve.outputs.image_repo }}@${{ needs.resolve.outputs.toolchain_digest }}
+        run: |
+          python3 -u scripts/build_diagnostics.py run pull-toolchain docker pull "$IMAGE"
+
+      - name: Build minimal FFmpeg + mpv (${{ matrix.arch }})
+        id: build
+        env:
+          ARCH: ${{ matrix.arch }}
+          CHANNEL: ${{ needs.resolve.outputs.channel }}
+          STAMP: ${{ needs.resolve.outputs.stamp }}
+          IMAGE: ${{ needs.resolve.outputs.image_repo }}@${{ needs.resolve.outputs.toolchain_digest }}
+          TOOLCHAIN_DIGEST: ${{ needs.resolve.outputs.toolchain_digest }}
+          GH_SERVER_URL: ${{ github.server_url }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_SHA: ${{ github.sha }}
+        run: |
+          mkdir -p /tmp/work /tmp/ccache /tmp/out
+          cp -f /tmp/m1-pin/pinned.json /tmp/work/pinned.json
+          python3 -u scripts/build_diagnostics.py run "m1-${ARCH}" \
+            docker run --rm \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -e CI_HEARTBEAT_INTERVAL=90 \
+            -v "${GITHUB_WORKSPACE}:/src:ro" \
+            -v /tmp/work:/work \
+            -v /tmp/ccache:/ccache \
+            -v /tmp/out:/out \
+            "$IMAGE" \
+            bash /src/scripts/build-engine.sh \
+            --arch "$ARCH" \
+            --license gpl \
+            --profile minimal \
+            --channel "$CHANNEL" \
+            --pinned-manifest /work/pinned.json \
+            --work-dir /work \
+            --ccache-dir /ccache \
+            --out-dir /out \
+            --stamp "$STAMP" \
+            --toolchain-digest "$TOOLCHAIN_DIGEST" \
+            --repo-url "${GH_SERVER_URL}/${GH_REPOSITORY}" \
+            --repo-sha "$GH_SHA" \
+            --require-smoke
+          ls -lh /tmp/out
+
+      - name: Save ccache (${{ matrix.arch }})
+        if: ${{ success() }}
+        uses: actions/cache/save@v6
+        with:
+          path: /tmp/ccache
+          key: ccache-m1-clang${{ needs.resolve.outputs.clang_version }}-${{ matrix.arch }}-${{ needs.resolve.outputs.channel }}-${{ github.run_id }}
+
+      - name: Upload M1 build artifacts (${{ matrix.arch }})
+        uses: actions/upload-artifact@v7
+        with:
+          name: m1-build-${{ matrix.arch }}
+          path: /tmp/out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  verify-cross-arch:
+    name: Verify Cross-Arch Revision Consistency
+    needs: [resolve, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download built architecture artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: /tmp/dist
+          pattern: m1-build-*
+
+      - name: Verify cross-arch revisions and archive integrity
+        env:
+          MATRIX: ${{ needs.resolve.outputs.matrix }}
+          GH_SHA: ${{ github.sha }}
+          MANIFEST_SHA256: ${{ needs.resolve.outputs.manifest_sha256 }}
+          FFMPEG_COMMIT: ${{ needs.resolve.outputs.ffmpeg_commit }}
+          TOOLCHAIN_DIGEST: ${{ needs.resolve.outputs.toolchain_digest }}
+          CHANNEL: ${{ needs.resolve.outputs.channel }}
+        run: |
+          for d in /tmp/dist/m1-build-*; do
+            [[ -d "$d" ]] || continue
+            arch="${d##*/m1-build-}"
+            mv "$d" "/tmp/dist/build-${arch}"
+          done
+          python3 -u scripts/build_diagnostics.py run verify-cross-arch \
+            python3 scripts/release_revisions.py \
+            --dist /tmp/dist \
+            --matrix "$MATRIX" \
+            --out /tmp/dist/revisions.json \
+            --builder "$GH_SHA" \
+            --manifest-sha256 "$MANIFEST_SHA256" \
+            --ffmpeg "$FFMPEG_COMMIT" \
+            --digest "$TOOLCHAIN_DIGEST"
+          {
+            echo "## M1 Clean-Room Build Verification Passed"
+            echo ""
+            echo "- **Channel:** \`${CHANNEL}\`"
+            echo "- **Profile:** \`minimal\` (17 clean-room \`scripts.d/*.sh\` stages)"
+            echo "- **Architectures:** \`${MATRIX}\`"
+            echo "- **FFmpeg Commit:** \`${FFMPEG_COMMIT}\`"
+            echo "- **Manifest SHA-256:** \`${MANIFEST_SHA256}\`"
+            echo "- **Toolchain Digest:** \`${TOOLCHAIN_DIGEST}\`"
+            echo ""
+            echo "### SHA-256 Checksums"
+            for sumf in /tmp/dist/build-*/SHA256SUMS.txt; do
+              [[ -f "$sumf" ]] || continue
+              echo '```text'
+              cat "$sumf"
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"

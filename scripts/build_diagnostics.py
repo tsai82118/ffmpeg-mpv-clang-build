@@ -251,7 +251,7 @@ def run_filtered(stage, command):
                 location = stage
             if line.startswith("[ci-failure]"):
                 trapped = True
-                if match := re.match(r"\[ci-failure\] stage=([\w.:-]+) file=(build-(?:ci|toolchain)\.sh) line=(\d+) ", line):
+                if match := re.match(r"\[ci-failure\] stage=([\w.:-]+) file=(build-(?:ci|toolchain|engine)\.sh) line=(\d+) ", line):
                     location = f"{match[1]} {match[2]}:{match[3]}"
             if trapped and line.startswith("[ci-cause] "):
                 log_cause = line.removeprefix("[ci-cause] ")

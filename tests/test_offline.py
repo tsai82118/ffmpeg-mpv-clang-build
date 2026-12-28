@@ -138,17 +138,20 @@ class RepoPolicyTests(unittest.TestCase):
         elif os.name == "nt" and bash_bin and bash_bin.lower().endswith(r"\windows\system32\bash.exe"):
             bash_bin = None
         if bash_bin:
-            for sh_name in ("build-toolchain.sh", "fetch-toolchain.sh", "ci_heartbeat.sh"):
-                sh_path = REPO_ROOT / "scripts" / sh_name
+            sh_paths = [
+                REPO_ROOT / "scripts" / sh_name
+                for sh_name in ("build-toolchain.sh", "fetch-toolchain.sh", "ci_heartbeat.sh", "build-engine.sh")
+            ] + sorted((REPO_ROOT / "scripts.d").glob("*.sh"))
+            for sh_path in sh_paths:
                 res = subprocess.run([bash_bin, "-n", str(sh_path)], capture_output=True, text=True, errors="replace")
                 if os.name == "nt" and res.returncode != 0 and "NtCreateDirectoryObject" in (res.stderr + res.stdout):
                     continue
-                self.assertEqual(res.returncode, 0, f"bash -n failed for {sh_name}: {res.stderr or res.stdout}")
+                self.assertEqual(res.returncode, 0, f"bash -n failed for {sh_path.name}: {res.stderr or res.stdout}")
 
     def test_workflows_yaml_and_structure(self) -> None:
         wf_files = sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
         tmpl_files = sorted((REPO_ROOT / ".github" / "ISSUE_TEMPLATE").glob("*.yml"))
-        self.assertEqual({p.name for p in wf_files}, {"toolchain.yml", "toolchain-watch.yml"})
+        self.assertEqual({p.name for p in wf_files}, {"m1-build.yml", "toolchain.yml", "toolchain-watch.yml"})
 
         try:
             import yaml  # type: ignore
@@ -193,6 +196,22 @@ class RepoPolicyTests(unittest.TestCase):
             self.assertIn("CLANG_FULL_VERSION", pub_env)
             self.assertIn("RUST_TOOLCHAIN", pub_env)
             self.assertIn("LLVM_COMMIT", pub_env)
+        m1_text = (REPO_ROOT / ".github" / "workflows" / "m1-build.yml").read_text(encoding="utf-8")
+        for token in (
+            "toolchain.lock.json",
+            "build_metrics.py runner",
+            "[cleanup] workers=2",
+            "build-engine.sh",
+            "--require-smoke",
+            "release_revisions.py",
+            "actions/cache/restore@v6",
+        ):
+            self.assertIn(token, m1_text)
+        if yaml is not None:
+            m1_doc = yaml.safe_load(m1_text)
+            m1_jobs = m1_doc["jobs"]
+            self.assertEqual(set(m1_jobs.keys()), {"resolve", "build", "verify-cross-arch"})
+            self.assertEqual(m1_jobs["verify-cross-arch"]["needs"], ["resolve", "build"])
 
     def test_no_hardcoded_toolchain_versions_and_sha256_repo(self) -> None:
         forbidden_ver = re.compile(
@@ -926,6 +945,232 @@ class BuildMetricsTests(unittest.TestCase):
             self.assertIn("[toolchain-phase] phase=llvm-host wall_s=100.50 avg_cpus=3.80 cgroup_peak_mib=4096 link_max_rss_mib=1024.50 links=12 compile_targets=500", pout)
             self.assertIn("[toolchain-phases] phases=2 total_wall_s=120.75 max_cgroup_peak_mib=4096 max_link_rss_mib=1024.50 total_links=15 total_compile_targets=506", pout)
             self.assertNotIn("secret", pout)
+
+
+class M1BuildEngineTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.mt = load_module(SCRIPTS_DIR / "manifest_tool.py", "manifest_tool")
+        self.rr = load_module(SCRIPTS_DIR / "release_revisions.py", "release_revisions")
+        self.manifest = REPO_ROOT / "packages" / "manifest.json"
+
+    def test_manifest_valid_both_channels(self) -> None:
+        pkgs_n, sha_n, order_n = self.mt.validate_manifest(
+            self.manifest,
+            profile="minimal",
+            license_mode="gpl",
+            channel="nightly",
+            repo_root=REPO_ROOT,
+        )
+        pkgs_s, sha_s, order_s = self.mt.validate_manifest(
+            self.manifest,
+            profile="minimal",
+            license_mode="gpl",
+            channel="stable",
+            repo_root=REPO_ROOT,
+        )
+        self.assertEqual(sha_n, sha_s)
+        self.assertEqual(len(order_n), 17)
+        self.assertEqual(order_n, order_s)
+        self.assertEqual(pkgs_n["ffmpeg"]["ref"], "master")
+        self.assertEqual(pkgs_n["mpv"]["ref"], "master")
+        self.assertEqual(pkgs_s["ffmpeg"]["ref"], "n9.1")
+        self.assertEqual(pkgs_s["mpv"]["ref"], "v0.42.0")
+        self.assertEqual(pkgs_s["libplacebo"]["ref"], "v7.387.0")
+        self.assertEqual(len(pkgs_n["libiconv"]["sha256"]), 64)
+        self.assertEqual(pkgs_n["vulkan-shim-loader"]["extra_repos"][0]["name"], "vulkan-headers")
+
+    def test_manifest_license_and_dag_gates(self) -> None:
+        base = json.loads(self.manifest.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            # Nonfree package rejected in gpl mode.
+            m_nf = json.loads(json.dumps(base))
+            m_nf["packages"]["zlib"]["nonfree_only"] = True
+            p_nf = tdir / "nf.json"
+            p_nf.write_text(json.dumps(m_nf), encoding="utf-8", newline="\n")
+            with self.assertRaises(self.mt.ManifestError):
+                self.mt.validate_manifest(p_nf, profile="minimal", license_mode="gpl", channel="nightly", repo_root=REPO_ROOT)
+
+            # GPL-2.0-only rejected.
+            m_g2 = json.loads(json.dumps(base))
+            m_g2["packages"]["zlib"]["license"] = "GPL-2.0-only"
+            p_g2 = tdir / "g2.json"
+            p_g2.write_text(json.dumps(m_g2), encoding="utf-8", newline="\n")
+            with self.assertRaises(self.mt.ManifestError):
+                self.mt.validate_manifest(p_g2, profile="minimal", license_mode="gpl", channel="nightly", repo_root=REPO_ROOT)
+
+            # Out-of-order dependency rejected.
+            m_dag = json.loads(json.dumps(base))
+            m_dag["profiles"]["minimal"] = ["freetype", "zlib", *m_dag["profiles"]["minimal"][2:]]
+            p_dag = tdir / "dag.json"
+            p_dag.write_text(json.dumps(m_dag), encoding="utf-8", newline="\n")
+            with self.assertRaises(self.mt.ManifestError):
+                self.mt.validate_manifest(p_dag, profile="minimal", license_mode="gpl", channel="nightly", repo_root=REPO_ROOT)
+
+    def test_manifest_write_revisions_compatible_with_release_revisions(self) -> None:
+        pkgs, msha, order = self.mt.validate_manifest(
+            self.manifest,
+            profile="minimal",
+            license_mode="gpl",
+            channel="nightly",
+            repo_root=REPO_ROOT,
+        )
+        pinned_pkgs = {}
+        for idx, name in enumerate(order):
+            entry = dict(pkgs[name])
+            entry["commit"] = entry["sha256"] if entry["source_type"] == "tarball" else (f"{idx:02x}" * 20)
+            entry["extra_repos"] = [{**ex, "commit": "a" * 40} for ex in entry["extra_repos"]]
+            pinned_pkgs[name] = entry
+        pinned = {
+            "schema_version": 1,
+            "manifest_sha256": msha,
+            "profile": "minimal",
+            "channel": "nightly",
+            "license": "gpl",
+            "order": order,
+            "ffmpeg_ref": "master",
+            "ffmpeg_commit": pinned_pkgs["ffmpeg"]["commit"],
+            "mpv_ref": "master",
+            "mpv_commit": pinned_pkgs["mpv"]["commit"],
+            "packages": pinned_pkgs,
+        }
+        builder_sha = "f" * 64
+        digest = "sha256:" + "1" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            p_pin = tdir / "pinned.json"
+            p_pin.write_text(json.dumps(pinned), encoding="utf-8", newline="\n")
+            r_v3 = tdir / "rev-v3.json"
+            r_base = tdir / "rev-base.json"
+            for out_p in (r_v3, r_base):
+                rc = self.mt.main([
+                    "write-revisions",
+                    "--pinned", str(p_pin),
+                    "--out", str(out_p),
+                    "--clang-version", "23",
+                    "--repo-sha", builder_sha,
+                    "--toolchain-digest", digest,
+                ])
+                self.assertEqual(rc, 0)
+            merged = self.rr.merge_revisions(
+                {"x86-64-v3": r_v3, "x86-64": r_base},
+                builder=builder_sha,
+                ffmpeg=pinned_pkgs["ffmpeg"]["commit"],
+                digest=digest,
+                manifest_sha256=msha,
+            )
+            self.assertEqual(merged["manifest_sha256"], msha)
+            self.assertIn("vulkan-headers", merged["upstream_commits"])
+
+    def test_verify_build_minimal_profile_report_and_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            stage = tdir / "stage"
+            for exe in ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe"):
+                p = stage / exe
+                make_minimal_pe64(p, guard_cf=True, valid_cfg_table=True)
+                add_pe_import(p, "kernel32.dll")
+            (stage / "LICENSE.txt").write_text(
+                (REPO_ROOT / "licenses" / "GPL-3.0.txt").read_text(encoding="utf-8"),
+                encoding="utf-8",
+                newline="\n",
+            )
+            (stage / "THIRD_PARTY_LICENSES.md").write_text("# Notices\n", encoding="utf-8", newline="\n")
+            (stage / "revisions.json").write_text(
+                json.dumps({"clang_version": "23", "revisions": {"ffmpeg": "a" * 12}}),
+                encoding="utf-8",
+                newline="\n",
+            )
+            cfg_ok = tdir / "config.mak"
+            cfg_lines = [
+                "CONFIG_GPL=yes",
+                "CONFIG_VERSION3=yes",
+                "CONFIG_LIBASS=yes",
+                "CONFIG_LIBFREETYPE=yes",
+                "CONFIG_LIBFRIBIDI=yes",
+                "CONFIG_LIBHARFBUZZ=yes",
+                "CONFIG_LIBPLACEBO=yes",
+                "CONFIG_VULKAN=yes",
+                "CONFIG_D3D11VA=yes",
+                "CONFIG_D3D12VA=yes",
+                "CONFIG_DXVA2=yes",
+                "CONFIG_NVENC=yes",
+                "CONFIG_NVDEC=yes",
+                "CONFIG_CUDA_LLVM=yes",
+                "CONFIG_SDL2=yes",
+                "EXTRALIBS-ffmpeg=--enable-lto=thin",
+            ]
+            cfg_ok.write_text("\n".join(cfg_lines) + "\n", encoding="utf-8", newline="\n")
+            msha = "2" * 64
+            res = subprocess.run([
+                sys.executable, str(SCRIPTS_DIR / "verify_build.py"),
+                "--target", str(stage),
+                "--package", "ffmpeg",
+                "--profile", "minimal",
+                "--license", "gpl",
+                "--config-mak", str(cfg_ok),
+                "--manifest-sha256", msha,
+            ], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            report = json.loads((stage / "build-report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["Profile"], "minimal")
+            self.assertEqual(report["ManifestSha256"], msha)
+
+            cfg_missing = tdir / "config-missing.mak"
+            cfg_missing.write_text(
+                "\n".join(ln for ln in cfg_lines if "LIBPLACEBO" not in ln) + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            res_miss = subprocess.run([
+                sys.executable, str(SCRIPTS_DIR / "verify_build.py"),
+                "--target", str(stage),
+                "--package", "ffmpeg",
+                "--profile", "minimal",
+                "--license", "gpl",
+                "--config-mak", str(cfg_missing),
+                "--no-report",
+            ], capture_output=True, text=True)
+            self.assertNotEqual(res_miss.returncode, 0)
+
+            cfg_leak = tdir / "config-leak.mak"
+            cfg_leak.write_text("\n".join([*cfg_lines, "CONFIG_NONFREE=yes"]) + "\n", encoding="utf-8", newline="\n")
+            res_leak = subprocess.run([
+                sys.executable, str(SCRIPTS_DIR / "verify_build.py"),
+                "--target", str(stage),
+                "--package", "ffmpeg",
+                "--profile", "minimal",
+                "--license", "gpl",
+                "--config-mak", str(cfg_leak),
+                "--no-report",
+            ], capture_output=True, text=True)
+            self.assertNotEqual(res_leak.returncode, 0)
+
+    def test_build_diagnostics_engine_failure_and_ps1_minimal(self) -> None:
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as fh:
+            script = Path(fh.name)
+            fh.write(
+                "import sys\n"
+                "print('[ci-failure] stage=engine:ffmpeg file=build-engine.sh line=42 exit_code=1')\n"
+                "print('[ci-cause] configure failed')\n"
+                "sys.exit(1)\n"
+            )
+        try:
+            res = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "build_diagnostics.py"), "run", "m1-x86-64-v3", sys.executable, str(script)],
+                capture_output=True,
+                text=True,
+                env={**os.environ, "GITHUB_ACTIONS": "true", "CI_RETRIES_LEFT": "0"},
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("::error title=CI failure (engine:ffmpeg build-engine.sh:42)::", res.stdout)
+        finally:
+            script.unlink(missing_ok=True)
+
+        ps1 = (SCRIPTS_DIR / "Verify-WindowsBuild.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("[ValidateSet('full', 'minimal')]", ps1)
+        self.assertIn("$isMinimal = ($Profile -eq 'minimal')", ps1)
+        self.assertIn("minimal_testsrc2", ps1)
 
 
 if __name__ == "__main__":

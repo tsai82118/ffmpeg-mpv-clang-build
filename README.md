@@ -10,8 +10,8 @@
 
 | Milestone | Scope | Status |
 |---|---|---|
-| **M0** | Repository scaffold (SHA-256 Git), standalone MIT toolchain builder (latest stable), **2-stage Host Clang IR PGO** (3-job split workflow), dynamic latest-stable `sccache` (`.sha256` verified), GHCR container image, version-free `toolchain-latest` `.tar.zst` release, compliance/verification/PGO utilities, offline test suite | **In progress (first live CI run on latest stable)** |
-| **M1** | Clean-room Shell-stage build engine (`scripts.d/*.sh` + `packages/manifest.json`) with minimal `ffmpeg.exe` + `mpv.exe` passing dual-arch `GUARD_CF` verification | Planned |
+| **M0** | Repository scaffold (SHA-256 Git), standalone MIT toolchain builder (latest stable), **2-stage Host Clang IR PGO** (3-job split workflow), dynamic latest-stable `sccache` (`.sha256` verified), GHCR container image, version-free `toolchain-latest` `.tar.zst` release, compliance/verification/PGO utilities, offline test suite | **Complete (`toolchain-latest` + public GHCR + `toolchain.lock.json`)** |
+| **M1** | Clean-room Shell-stage build engine (`scripts.d/*.sh` + `packages/manifest.json`) with minimal `ffmpeg.exe` + `mpv.exe` passing dual-arch `GUARD_CF` verification | **In progress (clean-room `scripts.d/*.sh` + `packages/manifest.json` + dual-arch CI verification)** |
 | **M2** | Full codec/filter parity (Wave 1/1b/2/VMAF/Wave 3), 25 curated license-audited GLSL shaders, and declarative update watcher | Planned |
 | **M3** | Selective Full LTO, target-side pure GPLv3 synthetic `lavfi` PGO (`pgo-latest`), resource auto-tuning & cache hygiene | Planned |
 
@@ -59,6 +59,23 @@
 - **`[build-perf]` / `[compile-stats]`**：每階段牆上時間、平均 CPU、cgroup 限流 / OOM 增量、`memory.peak` / `memory.swap.peak`，以及從 `.ninja_log` 合併重疊區間計算之編譯/連結目標數與最慢目標耗時。
 - **`[link-perf]` / `[link-summary]`**：透過獨立子行程測量每次連結（LLVM 主建置 launcher、cross `ld.lld` wrapper）之牆上時間、CPU 秒數與 `max_rss_mib`（略過 CMake/configure probe）。
 - **`[toolchain-phase]` / `[toolchain-phases]`**：結束時彙整所有工具鏈階段耗時、峰值記憶體與連結統計；M1+ 另提供 `[terminal-compile]`、`[thinlto-perf]`、`[thinlto-summary]` 與 `[ccache]` delta。
+
+---
+
+## M1 潔淨室建置引擎 / M1 Clean-Room Build Engine
+
+M1 以 [`packages/manifest.json`](./packages/manifest.json)（支援 **方案 A** `channels.nightly` / `channels.stable` 雙軌設定）搭配 [`scripts/manifest_tool.py`](./scripts/manifest_tool.py)、[`scripts/build-engine.sh`](./scripts/build-engine.sh) 與 17 支自寫 MIT 階段腳本（`scripts.d/*.sh`）建置最小可驗證之 GPLv3 **FFmpeg**（`ffmpeg.exe` / `ffprobe.exe` / `ffplay.exe`）與 **Portable mpv**（`mpv.exe` / `mpv.com`）：
+
+```powershell
+# PowerShell: 觸發雙架構 M1 建置與 Wine64 驗證 CI（使用已鎖定之 toolchain.lock.json）
+gh workflow run m1-build.yml --repo tsai82118/ffmpeg-mpv-clang-build --ref main `
+  -f channel=nightly `
+  -f archs=both
+
+# PowerShell: 於 Windows 本機驗收 M1 產出壓縮包（維持 PE32+ / GUARD_CF / 零非系統 DLL / GPLv3 檢查）
+.\scripts\Verify-WindowsBuild.ps1 -Target ".\ffmpeg-gpl-win64-clang-x86-64-v3-cfg-XXXX.zip" -Package ffmpeg -Profile minimal
+.\scripts\Verify-WindowsBuild.ps1 -Target ".\mpv-gpl-win64-clang-x86-64-v3-cfg-XXXX.zip" -Package mpv -Profile minimal
+```
 
 ---
 
