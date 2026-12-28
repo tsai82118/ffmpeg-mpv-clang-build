@@ -7,8 +7,86 @@ CI_HEARTBEAT_START_EPOCH=""
 CI_HB_LAST_USAGE=""
 CI_HB_LAST_TIME=0
 
+_hb_cgroup_dir() {
+    local cg_root="/sys/fs/cgroup"
+    local rel=""
+    if [[ -r /proc/self/cgroup ]]; then
+        rel="$(awk -F: '$1 == "0" && $2 == "" { sub(/^\/+/, "", $3); print $3; exit }' /proc/self/cgroup 2>/dev/null || true)"
+        if [[ -n "$rel" && "$rel" != *..* && -d "${cg_root}/${rel}" ]]; then
+            if [[ -f "${cg_root}/${rel}/cpu.stat" || -f "${cg_root}/${rel}/memory.events" ]]; then
+                printf '%s' "${cg_root}/${rel}"
+                return 0
+            fi
+        fi
+    fi
+    printf '%s' "$cg_root"
+}
+
 _hb_cpu_usage_usec() {
-    awk '$1 == "usage_usec" && $2 ~ /^[0-9]+$/ { print $2; exit }' /sys/fs/cgroup/cpu.stat 2>/dev/null || true
+    local cg_dir=""
+    cg_dir="$(_hb_cgroup_dir)"
+    awk '$1 == "usage_usec" && $2 ~ /^[0-9]+$/ { print $2; exit }' "${cg_dir}/cpu.stat" 2>/dev/null || true
+}
+
+_hb_cgroup_peak_ram() {
+    local cg_dir="" peak=""
+    cg_dir="$(_hb_cgroup_dir)"
+    peak="$(cat "${cg_dir}/memory.peak" 2>/dev/null || true)"
+    if [[ "$peak" =~ ^[0-9]+$ ]]; then
+        LC_ALL=C awk -v b="$peak" 'BEGIN { printf "%.1fG", b / 1073741824.0 }'
+    else
+        printf 'n/a'
+    fi
+}
+
+_hb_max_rss_summary() {
+    if command -v ps >/dev/null 2>&1 && [[ "${CI_HEARTBEAT_FORCE_PROC_FALLBACK:-0}" != "1" ]]; then
+        local ps_rss=""
+        ps_rss="$(ps -eo rss=,comm= --sort=-rss 2>/dev/null | awk '
+            $2 != "ps" && $2 != "awk" && $2 != "sleep" && $1 ~ /^[0-9]+$/ {
+                printf "%.0fM(%s)", $1 / 1024.0, $2
+                found = 1
+                exit
+            }
+            END { if (!found) printf "n/a" }
+        ')" || true
+        if [[ -n "$ps_rss" ]]; then
+            printf '%s' "$ps_rss"
+            return 0
+        fi
+    fi
+
+    python3 - <<'PY_RSS' 2>/dev/null || printf "n/a"
+from pathlib import Path
+
+best_kib = -1
+best_comm = ""
+skip = {"sleep", "python3", "awk", "ps", "ci_heartbeat.sh"}
+for p in Path("/proc").iterdir():
+    if not p.name.isdigit():
+        continue
+    try:
+        comm = (p / "comm").read_text(encoding="utf-8", errors="replace").strip()
+        if not comm or comm in skip:
+            continue
+        rss_kib = 0
+        for line in (p / "status").read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("VmRSS:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    rss_kib = int(parts[1])
+                break
+        if rss_kib > best_kib:
+            best_kib = rss_kib
+            best_comm = comm
+    except OSError:
+        continue
+
+if best_kib >= 0 and best_comm:
+    print(f"{best_kib / 1024.0:.0f}M({best_comm})")
+else:
+    print("n/a")
+PY_RSS
 }
 
 _hb_avg_cpus() {
@@ -142,7 +220,7 @@ PY_LOG
 ci_heartbeat_sample() {
     local watch_dir="${1:-/}"
     local label="${2:-build}"
-    local now_epoch="" ts="" elapsed_m="0" load="" cpus="" mem="" disk="" top="" log_tail=""
+    local now_epoch="" ts="" elapsed_m="0" load="" cpus="" mem="" peak_ram="" max_rss="" disk="" top="" log_tail=""
     local usage="" avg_cpus=""
     now_epoch="$(date +%s)"
     usage="$(_hb_cpu_usage_usec)"
@@ -156,12 +234,14 @@ ci_heartbeat_sample() {
     load="$(awk '{printf "%s/%s/%s", $1, $2, $3}' /proc/loadavg 2>/dev/null || echo 'n/a')"
     cpus="$(nproc 2>/dev/null || echo '?')"
     mem="$(_hb_mem_summary)"
+    peak_ram="$(_hb_cgroup_peak_ram)"
+    max_rss="$(_hb_max_rss_summary)"
     disk="$(_hb_disk_summary "$watch_dir")"
     top="$(_hb_top_summary)"
     log_tail="$(_hb_latest_subbuild_log "$watch_dir")"
 
-    printf '[monitor %s +%sm | %s] load=%s (%sc) | interval_avg_cpus=%s | %s | Disk %s | top: %s%s\n' \
-        "$ts" "$elapsed_m" "$label" "$load" "$cpus" "$avg_cpus" "$mem" "$disk" "$top" "$log_tail"
+    printf '[monitor %s +%sm | %s] load=%s (%sc) | interval_avg_cpus=%s | %s | peak_ram=%s | max_rss=%s | Disk %s | top: %s%s\n' \
+        "$ts" "$elapsed_m" "$label" "$load" "$cpus" "$avg_cpus" "$mem" "$peak_ram" "$max_rss" "$disk" "$top" "$log_tail"
 }
 
 stop_ci_heartbeat() {

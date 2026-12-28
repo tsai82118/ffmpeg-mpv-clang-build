@@ -38,6 +38,37 @@ ERROR = re.compile(
 TARGET = re.compile(r"(?:^|[\s/])packages/([\w.+-]+)-prefix/src/\1-stamp/([\w.+-]+)")
 STEPS = ("configure", "build", "install", "download", "patch", "update")
 SUFFIXES = tuple(f"-{step}-{side}.log" for step in STEPS for side in ("err", "out"))
+TELEMETRY_PREFIXES = (
+    "[monitor ",
+    "[runner] ",
+    "[cleanup] ",
+    "[build-perf] ",
+    "[compile-stats] ",
+    "[link-perf] ",
+    "[link-summary] ",
+    "[toolchain-phase",
+    "[thinlto",
+    "[terminal-compile] ",
+    "[ccache] ",
+    "[sccache] ",
+    "[resources] ",
+)
+
+
+def _resolve_cgroup_dir(default: Path = Path("/sys/fs/cgroup")) -> Path:
+    try:
+        proc_cg = Path("/proc/self/cgroup").read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return default
+    for line in proc_cg.splitlines():
+        if line.startswith("0::"):
+            rel = line[3:].strip().lstrip("/")
+            if rel and ".." not in Path(rel).parts:
+                cand = default / rel
+                if cand.is_dir() and ((cand / "memory.events").is_file() or (cand / "cpu.stat").is_file()):
+                    return cand
+            break
+    return default
 
 
 class Redactor:
@@ -94,7 +125,7 @@ class Excerpt:
             self.context.clear()
         if self.line and number <= self.line + 30:
             self.context.append(text)
-        elif not self.line and not line.startswith(("[monitor ", "FAILED:", "ninja: build stopped", "[log] ",
+        elif not self.line and not line.startswith((*TELEMETRY_PREFIXES, "FAILED:", "ninja: build stopped", "[log] ",
                                                    "[check-updates] Retry wave ")) \
                 and "conftest." not in line and ERROR.search(line):
             self.line = number
@@ -109,24 +140,40 @@ class Excerpt:
             print(*self.context, sep="\n")
 
 
-def resource_summary(work: Path, cgroup=Path("/sys/fs/cgroup")):
+def resource_summary(work: Path, cgroup: Path | None = None):
     def fields(path):
         try:
             return dict(re.findall(r"(?m)^(\w+):?\s+(\d+)", path.read_text(encoding="ascii")))
         except (OSError, UnicodeError):
             return {}
 
+    def scalar(path):
+        try:
+            raw = path.read_text(encoding="ascii").strip()
+            return int(raw) if raw.isdigit() else None
+        except (OSError, UnicodeError):
+            return None
+
+    cg = cgroup if cgroup is not None else _resolve_cgroup_dir()
     mem = fields(Path("/proc/meminfo"))
     try:
         disk = shutil.disk_usage(work if work.is_dir() else "/")
         space = f"{disk.free // 1024}/{disk.total // 1024}"
     except OSError:
         space = "n/a"
-    events = fields(cgroup / "memory.events") or fields(cgroup / "memory/memory.oom_control")
+    events = fields(cg / "memory.events") or fields(cg / "memory/memory.oom_control")
     counters = " ".join(f"{k}={events.get(k, 'n/a')}" for k in ("oom", "oom_kill", "oom_group_kill"))
+    peaks = []
+    peak_ram = scalar(cg / "memory.peak")
+    if peak_ram is not None:
+        peaks.append(f"peak_MiB={peak_ram // (2**20)}")
+    peak_swap = scalar(cg / "memory.swap.peak")
+    if peak_swap is not None:
+        peaks.append(f"swap_peak_MiB={peak_swap // (2**20)}")
+    suffix = (" " + " ".join(peaks)) if peaks else ""
     print(f"[resources] KiB RAM available/total={mem.get('MemAvailable', 'n/a')}/{mem.get('MemTotal', 'n/a')} "
           f"swap free/total={mem.get('SwapFree', 'n/a')}/{mem.get('SwapTotal', 'n/a')} disk free/total={space}")
-    print(f"[resources] cgroup counters (cumulative) {counters}")
+    print(f"[resources] cgroup counters (cumulative) {counters}{suffix}")
 
 
 def annotation_cause(context: Excerpt) -> str:
@@ -167,7 +214,7 @@ def annotation_cause(context: Excerpt) -> str:
         tail_lines = [
             ln.strip()
             for ln in context.tail
-            if ln.strip() and not ln.startswith(("[monitor ", "[log] "))
+            if ln.strip() and not ln.startswith((*TELEMETRY_PREFIXES, "[log] "))
         ]
         if tail_lines:
             return " | ".join(tail_lines[-3:])
@@ -204,8 +251,8 @@ def run_filtered(stage, command):
                 location = stage
             if line.startswith("[ci-failure]"):
                 trapped = True
-                if match := re.match(r"\[ci-failure\] stage=([\w.-]+) file=build-ci.sh line=(\d+) ", line):
-                    location = f"{match[1]} build-ci.sh:{match[2]}"
+                if match := re.match(r"\[ci-failure\] stage=([\w.:-]+) file=(build-(?:ci|toolchain)\.sh) line=(\d+) ", line):
+                    location = f"{match[1]} {match[2]}:{match[3]}"
             if trapped and line.startswith("[ci-cause] "):
                 log_cause = line.removeprefix("[ci-cause] ")
             if line.startswith("--- [FIRST ERROR]"):

@@ -49,6 +49,19 @@
 
 ---
 
+## Console 診斷、效能識別與心跳統計 / Console-Only CI Telemetry
+
+所有建置診斷、效能與心跳統計皆**僅直接輸出至 GitHub Actions console（`stdout`），不另存任何額外 artifact 或快取**，暫存追蹤檔皆於階段結束與退出時自動清除：
+
+- **`[runner]`**：核對 Runner CPU 型號、執行緒拓撲、映像版本、根裝置分類 `root` 與檔案系統 `fs`（白名單欄位，交叉檢查 `findmnt` 與 `df`）。
+- **`[cleanup]`**：`Free runner disk space` 以最多 2 個 worker 清除工具目錄，分列各路徑耗時與結束碼，再獨立計算 `docker image prune -af` 耗時。
+- **`[monitor ...]`**：分階段重置心跳以確保 `interval_avg_cpus` 不橫跨不同 Ninja 階段，並透過 `/proc/self/cgroup`（相容 host systemd cgroup v2 與容器）回報 `peak_ram=`（`memory.peak`）與 `max_rss=`（單一最大 RSS 程序）。
+- **`[build-perf]` / `[compile-stats]`**：每階段牆上時間、平均 CPU、cgroup 限流 / OOM 增量、`memory.peak` / `memory.swap.peak`，以及從 `.ninja_log` 合併重疊區間計算之編譯/連結目標數與最慢目標耗時。
+- **`[link-perf]` / `[link-summary]`**：透過獨立子行程測量每次連結（LLVM 主建置 launcher、cross `ld.lld` wrapper）之牆上時間、CPU 秒數與 `max_rss_mib`（略過 CMake/configure probe）。
+- **`[toolchain-phase]` / `[toolchain-phases]`**：結束時彙整所有工具鏈階段耗時、峰值記憶體與連結統計；M1+ 另提供 `[terminal-compile]`、`[thinlto-perf]`、`[thinlto-summary]` 與 `[ccache]` delta。
+
+---
+
 ## 首次啟動工具鏈 CI 與 GHCR 容器影像 / First-Time Toolchain CI
 
 ```powershell

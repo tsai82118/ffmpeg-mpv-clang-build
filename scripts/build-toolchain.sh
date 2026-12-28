@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 
 # Clean-room MIT standalone builder for LLVM/Clang (optional 2-stage IR PGO)
 # + Dual MinGW-w64 Sysroots (x86-64-v3 & x86-64) + compiler-rt (builtins + profile)
@@ -206,7 +206,90 @@ else
     start_ci_heartbeat() { :; }
     stop_ci_heartbeat() { :; }
 fi
-trap 'stop_ci_heartbeat' EXIT
+
+CI_CURRENT_PHASE="init"
+CI_ERROR_LINE=""
+TOOLCHAIN_PHASE_LOG=""
+TOOLCHAIN_ACTIVE_PHASE=""
+TOOLCHAIN_ACTIVE_NINJA=""
+TOOLCHAIN_ACTIVE_SNAPSHOT=""
+TOOLCHAIN_ACTIVE_LINK_TRACE=""
+LINK_MEASURE_LAUNCHER=""
+
+toolchain_phase_end() {
+    if [[ -z "$TOOLCHAIN_ACTIVE_PHASE" ]]; then
+        return 0
+    fi
+    stop_ci_heartbeat
+    if [[ -f "$SCRIPT_DIR/build_metrics.py" ]]; then
+        python3 -B "$SCRIPT_DIR/build_metrics.py" finish \
+            "$TOOLCHAIN_ACTIVE_PHASE" \
+            "${TOOLCHAIN_ACTIVE_NINJA:-$WORK_DIR}" \
+            "$TOOLCHAIN_ACTIVE_SNAPSHOT" \
+            --link-trace "$TOOLCHAIN_ACTIVE_LINK_TRACE" \
+            --phase-log "$TOOLCHAIN_PHASE_LOG" || true
+    fi
+    [[ -z "$TOOLCHAIN_ACTIVE_LINK_TRACE" ]] || rm -f -- "$TOOLCHAIN_ACTIVE_LINK_TRACE" || true
+    TOOLCHAIN_ACTIVE_PHASE=""
+    TOOLCHAIN_ACTIVE_NINJA=""
+    TOOLCHAIN_ACTIVE_SNAPSHOT=""
+    TOOLCHAIN_ACTIVE_LINK_TRACE=""
+}
+
+toolchain_phase_begin() {
+    local phase="$1" ninja_dir="${2:-}"
+    if [[ -n "$TOOLCHAIN_ACTIVE_PHASE" ]]; then
+        toolchain_phase_end
+    fi
+    CI_CURRENT_PHASE="$phase"
+    TOOLCHAIN_ACTIVE_PHASE="$phase"
+    TOOLCHAIN_ACTIVE_NINJA="$ninja_dir"
+    TOOLCHAIN_ACTIVE_LINK_TRACE=""
+    if [[ -d "$WORK_DIR" ]]; then
+        TOOLCHAIN_ACTIVE_LINK_TRACE="$(mktemp "$WORK_DIR/.ci-links-${phase}.XXXXXXXX")" || TOOLCHAIN_ACTIVE_LINK_TRACE=""
+    fi
+    start_ci_heartbeat "$WORK_DIR" "$HEARTBEAT_INTERVAL" "tc:${phase}"
+    TOOLCHAIN_ACTIVE_SNAPSHOT=""
+    if [[ -f "$SCRIPT_DIR/build_metrics.py" ]]; then
+        TOOLCHAIN_ACTIVE_SNAPSHOT="$(python3 -B "$SCRIPT_DIR/build_metrics.py" start "$phase" "$ninja_dir" 2>/dev/null || true)"
+    fi
+}
+
+emit_toolchain_phase_summary() {
+    if [[ -n "$TOOLCHAIN_PHASE_LOG" && -f "$TOOLCHAIN_PHASE_LOG" ]]; then
+        if [[ -f "$SCRIPT_DIR/build_metrics.py" ]]; then
+            python3 -B "$SCRIPT_DIR/build_metrics.py" phase-summary "$TOOLCHAIN_PHASE_LOG" || true
+        fi
+        rm -f -- "$TOOLCHAIN_PHASE_LOG" || true
+        TOOLCHAIN_PHASE_LOG=""
+    fi
+}
+
+on_toolchain_exit() {
+    local rc="$1" line="${CI_ERROR_LINE:-$2}"
+    trap - ERR EXIT
+    if (( rc != 0 )); then
+        set +e
+    fi
+    if [[ -n "$TOOLCHAIN_ACTIVE_PHASE" ]]; then
+        toolchain_phase_end || true
+    fi
+    stop_ci_heartbeat
+    emit_toolchain_phase_summary
+    [[ -z "$TOOLCHAIN_ACTIVE_LINK_TRACE" ]] || rm -f -- "$TOOLCHAIN_ACTIVE_LINK_TRACE" || true
+    [[ -z "$LINK_MEASURE_LAUNCHER" ]] || rm -f -- "$LINK_MEASURE_LAUNCHER" || true
+    if (( rc != 0 )); then
+        printf '\n[ci-failure] stage=toolchain:%s file=build-toolchain.sh line=%s exit_code=%s\n' \
+            "$CI_CURRENT_PHASE" "$line" "$rc" >&2
+        if [[ -f "$SCRIPT_DIR/build_diagnostics.py" ]]; then
+            python3 -B "$SCRIPT_DIR/build_diagnostics.py" resources "$WORK_DIR" "" >&2 || true
+        fi
+    fi
+    exit "$rc"
+}
+
+trap 'CI_ERROR_LINE=${CI_ERROR_LINE:-$LINENO}' ERR
+trap 'on_toolchain_exit $? $LINENO' EXIT
 
 relocate_clang_symlinks() {
     local bin_dir="$1"
@@ -395,6 +478,9 @@ else
         FLAGS="\$FLAGS --pdb="
     fi
 fi
+if [[ "\${CONF:-0}" != "1" && -n "\${CI_LINK_TRACE:-}" && -f "\${CI_LINK_METRICS:-}" ]]; then
+    exec python3 -B "\$CI_LINK_METRICS" measure-link "\${CI_LINK_PHASE:-cross}" "\$CI_LINK_TRACE" -- "\$PROG" "\$@" \$FLAGS \$LLD_GC \$SKIP_OPT
+fi
 exec "\$PROG" "\$@" \$FLAGS \$LLD_GC \$SKIP_OPT
 LD_EOF
     chmod 755 "$bdir/${TARGET_ARCH}-ld"
@@ -407,6 +493,7 @@ fi
 SRC_DIR="$WORK_DIR/src"
 RUSTUP_DIR="$OUT_DIR/rustup"
 mkdir -p "$SRC_DIR" "$RUSTUP_DIR"
+TOOLCHAIN_PHASE_LOG="$(mktemp "$WORK_DIR/.ci-phases.XXXXXXXX")" || TOOLCHAIN_PHASE_LOG=""
 
 # Resolve target LLVM ref, Clang major version, MinGW-w64 ref, Rust toolchain, and sccache version
 CLANG_VER=""
@@ -577,8 +664,6 @@ elif [[ -f "/usr/lib/libmimalloc.so" ]]; then
     MIMALLOC_SO="/usr/lib/libmimalloc.so"
 fi
 
-start_ci_heartbeat "$WORK_DIR" "$HEARTBEAT_INTERVAL" "toolchain"
-
 # 1. Fetch LLVM/Clang source & build Host LLVM/Clang + LLD
 if [[ ! -d "$LLVM_SRC/llvm" ]]; then
     log "Sparse-cloning llvm-project at $LLVM_REF"
@@ -595,6 +680,15 @@ if [[ ! -x "$CLANG_ROOT/bin/clang" || ! -x "$CLANG_ROOT/bin/clang++" || ! -x "$C
     LLVM_BUILD="$WORK_DIR/build-llvm-host"
     rm -rf "$LLVM_BUILD"
     mkdir -p "$LLVM_BUILD"
+    LINK_MEASURE_LAUNCHER="$WORK_DIR/ci-link-measure.sh"
+    cat > "$LINK_MEASURE_LAUNCHER" <<'LINK_LAUNCH_EOF'
+#!/usr/bin/env bash
+if [[ -n "${CI_LINK_TRACE:-}" && -f "${CI_LINK_METRICS:-}" ]]; then
+    exec python3 -B "$CI_LINK_METRICS" measure-link "${CI_LINK_PHASE:-llvm-host}" "$CI_LINK_TRACE" -- "$@"
+fi
+exec "$@"
+LINK_LAUNCH_EOF
+    chmod 755 "$LINK_MEASURE_LAUNCHER"
     LD_PRELOAD_ARGS=()
     [[ -n "$MIMALLOC_SO" ]] && LD_PRELOAD_ARGS=(env "LD_PRELOAD=$MIMALLOC_SO")
     LLVM_C_FLAGS="-g0 -ftls-model=local-exec"
@@ -618,11 +712,14 @@ if [[ ! -x "$CLANG_ROOT/bin/clang" || ! -x "$CLANG_ROOT/bin/clang++" || ! -x "$C
             -DLLVM_PROFDATA_FILE="$HOST_PGO_PROFDATA_ABS"
         )
     fi
+    toolchain_phase_begin "llvm-host" "$LLVM_BUILD"
     cmake -S "$LLVM_SRC/llvm" -B "$LLVM_BUILD" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$CLANG_ROOT" \
         -DCMAKE_C_COMPILER="$HOST_CC" \
         -DCMAKE_CXX_COMPILER="$HOST_CXX" \
+        -DCMAKE_C_LINKER_LAUNCHER="$LINK_MEASURE_LAUNCHER" \
+        -DCMAKE_CXX_LINKER_LAUNCHER="$LINK_MEASURE_LAUNCHER" \
         -DCMAKE_CXX_STANDARD=20 \
         -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
         -DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS=OFF \
@@ -666,8 +763,15 @@ if [[ ! -x "$CLANG_ROOT/bin/clang" || ! -x "$CLANG_ROOT/bin/clang++" || ! -x "$C
         -DCMAKE_EXE_LINKER_FLAGS="$LLVM_EXE_LINKER_FLAGS" \
         -DLLVM_TOOLCHAIN_TOOLS="llvm-driver;llvm-ar;llvm-ranlib;llvm-objdump;llvm-rc;llvm-cvtres;llvm-nm;llvm-strings;llvm-readobj;llvm-dlltool;llvm-pdbutil;llvm-objcopy;llvm-strip;llvm-cov;llvm-profdata;llvm-addr2line;llvm-symbolizer;llvm-windres;llvm-ml;llvm-readelf;llvm-size;llvm-config" \
         "${LLVM_PGO_CMAKE_ARGS[@]}"
+    export CI_LINK_METRICS="$SCRIPT_DIR/build_metrics.py"
+    export CI_LINK_PHASE="llvm-host"
+    export CI_LINK_TRACE="$TOOLCHAIN_ACTIVE_LINK_TRACE"
     "${LD_PRELOAD_ARGS[@]}" ninja -C "$LLVM_BUILD" -j "$JOBS"
+    unset CI_LINK_METRICS CI_LINK_PHASE CI_LINK_TRACE
     ninja -C "$LLVM_BUILD" -j "$JOBS" install
+    toolchain_phase_end
+    rm -f "$LINK_MEASURE_LAUNCHER"
+    LINK_MEASURE_LAUNCHER=""
     rm -rf "$LLVM_BUILD"
     if [[ "$HOST_PGO_MODE" == "train" ]]; then
         rm -rf "$WORK_DIR/pgo-stage1-build-raw"
@@ -711,6 +815,7 @@ if [[ "$NEED_SYSROOTS" -eq 1 || ! -x "$CLANG_ROOT/bin/gendef" || ! -x "$CLANG_RO
     fi
 fi
 
+toolchain_phase_begin "mingw-host-tools"
 if [[ ! -x "$CLANG_ROOT/bin/gendef" ]]; then
     log "Building host gendef"
     GENDEF_BUILD="$WORK_DIR/build-gendef"
@@ -766,6 +871,7 @@ if [[ "$ENABLE_CPPWINRT" -eq 1 && "$HOST_PGO_MODE" != "train" && "$NEED_SYSROOTS
             -o "$WINMD_FILE" "$WINMD_URL"
     fi
 fi
+toolchain_phase_end
 
 # In host-pgo train mode, direct all Stage 1 compiler/linker profile output to a clean dir.
 PGO_RAW_DIR="$WORK_DIR/pgo-train-raw"
@@ -796,6 +902,7 @@ for arch in "${SYSROOT_ARCH_LIST[@]}"; do
 
     log "Building MinGW-w64 + compiler-rt builtins + libc++ + winpthreads sysroot for ${arch}"
 
+    toolchain_phase_begin "sysroot-${arch}-crt"
     # 3a. mingw-w64-headers
     HDR_BUILD="$WORK_DIR/build-mingw-headers-${arch}"
     rm -rf "$HDR_BUILD"
@@ -836,10 +943,12 @@ for arch in "${SYSROOT_ARCH_LIST[@]}"; do
         LTO=0 GC=0 make -j "$JOBS" install
     )
     rm -rf "$CRT_BUILD"
+    toolchain_phase_end
 
     # 3c. compiler-rt builtins
     BUILTINS_BUILD="$WORK_DIR/build-compiler-rt-builtins-${arch}"
     rm -rf "$BUILTINS_BUILD"
+    toolchain_phase_begin "sysroot-${arch}-builtins" "$BUILTINS_BUILD"
     CONF=1 cmake -S "$LLVM_SRC/compiler-rt/lib/builtins" -B "$BUILTINS_BUILD" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$CLANG_ROOT/lib/clang/${CLANG_VER}" \
@@ -863,11 +972,13 @@ for arch in "${SYSROOT_ARCH_LIST[@]}"; do
         -DSANITIZER_CXX_ABI=libc++
     LTO=0 ninja -C "$BUILTINS_BUILD" -j "$JOBS"
     LTO=0 ninja -C "$BUILTINS_BUILD" -j "$JOBS" install
+    toolchain_phase_end
     rm -rf "$BUILTINS_BUILD"
 
     # 3d. libunwind + libc++abi + libc++ (static, Win32 threads)
     LIBCXX_BUILD="$WORK_DIR/build-libcxx-${arch}"
     rm -rf "$LIBCXX_BUILD"
+    toolchain_phase_begin "sysroot-${arch}-libcxx" "$LIBCXX_BUILD"
     CONF=1 cmake -S "$LLVM_SRC/runtimes" -B "$LIBCXX_BUILD" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$SYSROOT_DIR" \
@@ -903,9 +1014,11 @@ for arch in "${SYSROOT_ARCH_LIST[@]}"; do
     LTO=0 ninja -C "$LIBCXX_BUILD" -j "$JOBS"
     LTO=0 ninja -C "$LIBCXX_BUILD" -j "$JOBS" install
     cp -f "$SYSROOT_DIR/lib/libc++.a" "$SYSROOT_DIR/lib/libstdc++.a"
+    toolchain_phase_end
     rm -rf "$LIBCXX_BUILD"
 
     # 3e. winpthreads (static)
+    toolchain_phase_begin "sysroot-${arch}-winpthreads"
     WP_BUILD="$WORK_DIR/build-winpthreads-${arch}"
     rm -rf "$WP_BUILD"
     mkdir -p "$WP_BUILD"
@@ -930,6 +1043,7 @@ for arch in "${SYSROOT_ARCH_LIST[@]}"; do
     fi
 
     touch "$SYSROOT_DIR/.llvm-clang-toolchain-complete"
+    toolchain_phase_end
 done
 
 run_host_clang_pgo_training_suite() {
@@ -1157,16 +1271,21 @@ PIPELINE_CPP
     LTO=0 "${TARGET_ARCH}-clang++" -std=c++20 -O3 -march=x86-64-v3 -mguard=cf -flto=full -c "$suite_dir/pipeline.cpp" -o "$suite_dir/pipeline_full.o"
     LTO=0 "${TARGET_ARCH}-clang++" -O3 -march=x86-64-v3 -mguard=cf -flto=full \
         "$suite_dir/pipeline_full.o" "$suite_dir/dsp_video_full.o" "$suite_dir/dsp_audio_full.o" \
-        -Xlink=-opt:lldltopartitions=1 -Wl,--guard-cf -o "$suite_dir/train_full_v3.exe"
+        -Wl,-Xlink=-opt:lldltopartitions=1 -Wl,--guard-cf -o "$suite_dir/train_full_v3.exe"
 
     # Ensure sysroot_v3 was not polluted with stale temp files
     rm -rf "$suite_dir" "$sysroot_v3/thinlto"
 }
 
 if [[ "$HOST_PGO_MODE" == "train" ]]; then
+    toolchain_phase_begin "host-pgo-suite"
+    export CI_LINK_METRICS="$SCRIPT_DIR/build_metrics.py"
+    export CI_LINK_PHASE="host-pgo-suite"
+    export CI_LINK_TRACE="$TOOLCHAIN_ACTIVE_LINK_TRACE"
     run_host_clang_pgo_training_suite
+    unset CI_LINK_METRICS CI_LINK_PHASE CI_LINK_TRACE
+    toolchain_phase_end
     unset LLVM_PROFILE_FILE
-    stop_ci_heartbeat
 
     shopt -s nullglob
     PGO_RAW_FILES=("$PGO_RAW_DIR"/*.profraw)
@@ -1252,6 +1371,7 @@ meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8", newlin
 PY_HOST_PGO_VER
 
     log "Host Clang Stage 1 IR PGO training complete: $HOST_PGO_OUT (${PROF_BYTES} bytes)"
+    emit_toolchain_phase_summary
     if [[ "$CLEANUP" -eq 1 ]]; then
         log "Cleaning temporary work directory: $WORK_DIR"
         rm -rf "$WORK_DIR"
@@ -1266,6 +1386,7 @@ if [[ ! -f "$PROFILE_WIN_PATH" || ! -f "$PROFILE_GNU_PATH" ]]; then
     log "Prebuilding libclang_rt.profile runtime (baseline x86-64)"
     PROF_BUILD="$WORK_DIR/build-compiler-rt-profile"
     rm -rf "$PROF_BUILD"
+    toolchain_phase_begin "compiler-rt-profile" "$PROF_BUILD"
     CONF=1 LTO=0 cmake -S "$LLVM_SRC/compiler-rt" -B "$PROF_BUILD" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_SYSTEM_NAME=Windows \
@@ -1299,6 +1420,7 @@ if [[ ! -f "$PROFILE_WIN_PATH" || ! -f "$PROFILE_GNU_PATH" ]]; then
     mkdir -p "$(dirname "$PROFILE_WIN_PATH")" "$(dirname "$PROFILE_GNU_PATH")"
     cp -f "$BUILT_PROFILE_RT" "$PROFILE_WIN_PATH"
     cp -f "$BUILT_PROFILE_RT" "$PROFILE_GNU_PATH"
+    toolchain_phase_end
     rm -rf "$PROF_BUILD"
     log "Installed profile runtime to $PROFILE_WIN_PATH and $PROFILE_GNU_PATH"
 fi
@@ -1335,6 +1457,7 @@ fi
 
 # 4. Cross-compile + CFG + PGO-profile link smoke tests (baseline x86-64)
 log "Running cross-compile C, C++, CFG, and PGO-profile link smoke tests"
+toolchain_phase_begin "smoke-tests"
 SMOKE_DIR="$WORK_DIR/smoke"
 rm -rf "$SMOKE_DIR"
 mkdir -p "$SMOKE_DIR"
@@ -1347,13 +1470,19 @@ cat > "$SMOKE_DIR/smoke.cpp" <<'SMOKE_CPP'
 #include <vector>
 int main() { std::vector<int> v{1, 2, 3}; int out = 0; std::thread t([&]{ out = v[2]; }); t.join(); return out == 3 ? 0 : 1; }
 SMOKE_CPP
+export CI_LINK_METRICS="$SCRIPT_DIR/build_metrics.py"
+export CI_LINK_PHASE="smoke-tests"
+export CI_LINK_TRACE="$TOOLCHAIN_ACTIVE_LINK_TRACE"
 LTO=0 "$CROSS_CLANG" -mguard=cf "$SMOKE_DIR/smoke.c" -Wl,--guard-cf -o "$SMOKE_DIR/smoke-c.exe"
 LTO=0 "${TARGET_ARCH}-clang++" -std=c++20 -mguard=cf "$SMOKE_DIR/smoke.cpp" -Wl,--guard-cf -o "$SMOKE_DIR/smoke-cpp.exe"
 LTO=0 "$CROSS_CLANG" -O2 -fprofile-generate -mguard=cf -c "$SMOKE_DIR/smoke.c" -o "$SMOKE_DIR/smoke-pgo.o"
 LTO=0 "$CROSS_CLANG" "$SMOKE_DIR/smoke-pgo.o" "$PROFILE_GNU_PATH" -Wl,--guard-cf -o "$SMOKE_DIR/smoke-pgo.exe"
+unset CI_LINK_METRICS CI_LINK_PHASE CI_LINK_TRACE
 rm -rf "$SMOKE_DIR"
+toolchain_phase_end
 
 # 5. Rust + targets + cargo-c
+toolchain_phase_begin "rust-cargo-c-sccache"
 export RUSTUP_HOME="$RUSTUP_DIR/.rustup"
 export CARGO_HOME="$RUSTUP_DIR/.cargo"
 export PATH="$CARGO_HOME/bin:$PATH"
@@ -1434,6 +1563,7 @@ fi
 "$CARGO_HOME/bin/sccache" --version
 
 # 6. Upstream toolchain license & notice bundle + Metadata markers
+toolchain_phase_end
 stop_ci_heartbeat
 python3 "$SCRIPT_DIR/bundle_toolchain_licenses.py" \
     --toolchain-dir "$OUT_DIR" \
@@ -1482,6 +1612,7 @@ log "  CARGO-C:     $("$CARGO_HOME/bin/cargo-cinstall" --version)"
 log "  SCCACHE:     $("$CARGO_HOME/bin/sccache" --version)"
 log "  HOST_PGO:    $HOST_PGO_MODE"
 
+emit_toolchain_phase_summary
 if [[ "$CLEANUP" -eq 1 ]]; then
     log "Cleaning temporary work directory: $WORK_DIR"
     rm -rf "$WORK_DIR"

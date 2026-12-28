@@ -171,6 +171,10 @@ class RepoPolicyTests(unittest.TestCase):
         self.assertIsNone(re.search(r"clang_root_(?:\$|\d)", tc_text))
         self.assertIn("build_diagnostics.py run stage1-host-pgo", tc_text)
         self.assertIn("build_diagnostics.py run stage2-toolchain", tc_text)
+        self.assertEqual(tc_text.count("- name: Identify build runner"), 2)
+        self.assertEqual(tc_text.count("[cleanup] workers=2"), 2)
+        self.assertEqual(tc_text.count("uses: actions/upload-artifact@v7"), 2)
+        self.assertIn("/usr/local/.ghcup", tc_text)
         tw_text = (REPO_ROOT / ".github" / "workflows" / "toolchain-watch.yml").read_text(encoding="utf-8")
         self.assertIn("build_diagnostics.py run toolchain-watch", tw_text)
         add_idx = tc_text.index("git add -- toolchain.lock.json")
@@ -181,6 +185,14 @@ class RepoPolicyTests(unittest.TestCase):
             jobs = tc_doc["jobs"]
             self.assertEqual(set(jobs.keys()), {"resolve-inputs", "train-host-clang-pgo", "build-toolchain"})
             self.assertEqual(jobs["build-toolchain"]["needs"], ["resolve-inputs", "train-host-clang-pgo"])
+            pub_step = next(
+                s for s in jobs["build-toolchain"]["steps"]
+                if s.get("name") == "Publish prebuilt toolchain release (toolchain-latest)"
+            )
+            pub_env = pub_step["env"]
+            self.assertIn("CLANG_FULL_VERSION", pub_env)
+            self.assertIn("RUST_TOOLCHAIN", pub_env)
+            self.assertIn("LLVM_COMMIT", pub_env)
 
     def test_no_hardcoded_toolchain_versions_and_sha256_repo(self) -> None:
         forbidden_ver = re.compile(
@@ -233,12 +245,24 @@ class RepoPolicyTests(unittest.TestCase):
         self.assertIn("-DLLVM_BUILD_INSTRUMENTED=IR", bt)
         self.assertIn("-DLLVM_VP_COUNTERS_PER_SITE=8", bt)
         self.assertIn('-DLLVM_PROFDATA_FILE="$HOST_PGO_PROFDATA_ABS"', bt)
+        self.assertIn("-Wl,-Xlink=-opt:lldltopartitions=1", bt)
+        self.assertNotIn(" -Xlink=-opt:", bt)
+        self.assertIn("CMAKE_C_LINKER_LAUNCHER", bt)
+        self.assertIn("CMAKE_CXX_LINKER_LAUNCHER", bt)
+        self.assertIn("toolchain_phase_begin", bt)
+        self.assertIn("toolchain_phase_end", bt)
+        self.assertIn("on_toolchain_exit", bt)
+        self.assertIn("CI_LINK_TRACE", bt)
         self.assertIn("smoke-c.exe", bt)
         self.assertIn("smoke-cpp.exe", bt)
         self.assertIn("smoke-pgo.exe", bt)
         host_cc_pos = bt.index('HOST_CC="$(command -v clang || true)"')
         path_prepend_pos = bt.index('export PATH="$CLANG_ROOT/bin:$PATH"')
         self.assertLess(host_cc_pos, path_prepend_pos, "HOST_CC must be captured before prepending $CLANG_ROOT/bin")
+
+        hb = (REPO_ROOT / "scripts" / "ci_heartbeat.sh").read_text(encoding="utf-8")
+        for token in ("_hb_cgroup_dir", "_hb_cgroup_peak_ram", "_hb_max_rss_summary", "peak_ram=", "max_rss="):
+            self.assertIn(token, hb)
 
         self.assertIn('org.opencontainers.image.source="https://github.com/tsai82118/ffmpeg-mpv-clang-build"', df)
         self.assertIn("install -m 0755 /opt/toolchain/rustup/.cargo/bin/sccache /usr/local/bin/sccache", df)
@@ -716,6 +740,192 @@ class BuildDiagnosticsTests(unittest.TestCase):
             bd.annotation_cause(ex_no_err),
             "step one completed | step two finished | unexpected silent abort",
         )
+
+    def test_ci_failure_toolchain_location_and_telemetry_ignored(self) -> None:
+        bd = load_module(SCRIPTS_DIR / "build_diagnostics.py", "build_diagnostics")
+        ex = bd.Excerpt()
+        for idx, line in enumerate(
+            (
+                "[link-summary] phase=llvm-host links=2 total_wall_s=1.000 total_cpu_s=2.000 max_rss_mib=100.00 slowest=clang:0.800s failed=1",
+                "[build-perf] phase=llvm-host wall_s=10.00 avg_cpus=2.00 nr_throttled=0 throttled_usec=0 oom=0 oom_kill=0 cgroup_memory.peak_MiB=512 cgroup_memory.swap.peak_MiB=0",
+                "[toolchain-phases] phases=1 total_wall_s=10.00 max_cgroup_peak_mib=512 max_link_rss_mib=100.00 total_links=2 total_compile_targets=10",
+                "[resources] cgroup counters (cumulative) oom=0 oom_kill=0 oom_group_kill=0 peak_MiB=512",
+                "fatal error: real failure",
+            ),
+            1,
+        ):
+            ex.add(idx, line)
+        self.assertEqual(ex.cause, "fatal error: real failure")
+
+        ex_tail = bd.Excerpt()
+        ex_tail.add(1, "actual trailing message")
+        ex_tail.add(2, "[build-perf] phase=llvm-host wall_s=1.00 avg_cpus=n/a")
+        ex_tail.add(3, "[link-summary] phase=llvm-host links=1 total_wall_s=0.100 total_cpu_s=0.100 max_rss_mib=1.00 slowest=a:0.100s failed=0")
+        ex_tail.add(4, "[toolchain-phases] phases=1 total_wall_s=1.00")
+        self.assertEqual(bd.annotation_cause(ex_tail), "actual trailing message")
+
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as fh:
+            script = Path(fh.name)
+            fh.write(
+                "import sys\n"
+                "print('[ci-failure] stage=toolchain:host-pgo-suite file=build-toolchain.sh line=123 exit_code=1')\n"
+                "print('[ci-cause] clang++: error: boom')\n"
+                "sys.exit(1)\n"
+            )
+        try:
+            res = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "build_diagnostics.py"), "run", "stage1-host-pgo", sys.executable, str(script)],
+                capture_output=True,
+                text=True,
+                env={**os.environ, "GITHUB_ACTIONS": "true", "CI_RETRIES_LEFT": "0"},
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("::error title=CI failure (toolchain:host-pgo-suite build-toolchain.sh:123)::", res.stdout)
+        finally:
+            script.unlink(missing_ok=True)
+
+
+class BuildMetricsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.metrics = load_module(SCRIPTS_DIR / "build_metrics.py", "build_metrics")
+        load_module(SCRIPTS_DIR / "terminal_thinlto.py", "terminal_thinlto")
+        load_module(SCRIPTS_DIR / "terminal_build.py", "terminal_build")
+
+    def test_runner_and_root_disk_allowlist(self) -> None:
+        import io
+        import contextlib
+
+        def fake_probe(*cmd):
+            if cmd[0] == "findmnt":
+                return "/dev/nvme0n1p1 ext4\n"
+            if cmd[0] == "df":
+                return "Filesystem Type 1024-blocks Used Available Capacity Mounted on\n/dev/nvme0n1p1 ext4 1 1 1 50% /\n"
+            if cmd[0] == "lscpu":
+                return "Model name: AMD EPYC 7763 64-Core Processor\nThread(s) per core: 2\n"
+            return ""
+
+        with mock.patch.object(self.metrics, "probe", side_effect=fake_probe), \
+             mock.patch.dict(os.environ, {"ImageVersion": "20261228.1.0", "SECRET_TOKEN": "do_not_leak"}):
+            self.assertEqual(self.metrics.root_disk(), ("nvme", "ext4"))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.metrics.runner()
+        out = buf.getvalue()
+        self.assertIn('[runner] image_version=20261228.1.0 cpu="AMD EPYC 7763 64-Core Processor"', out)
+        self.assertIn("threads_per_core=2 root=nvme fs=ext4", out)
+        self.assertNotIn("do_not_leak", out)
+
+    def test_resolve_cgroup_dir_from_proc(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cg_root = Path(tmp) / "cgroup"
+            leaf = cg_root / "actions.slice" / "job1.scope"
+            leaf.mkdir(parents=True)
+            (leaf / "cpu.stat").write_text("usage_usec 123\n", encoding="ascii")
+            orig_read = self.metrics.read
+
+            def fake_read(path: Path) -> str:
+                if path == Path("/proc/self/cgroup"):
+                    return "0::/actions.slice/job1.scope\n"
+                return orig_read(path)
+
+            with mock.patch.object(self.metrics, "read", side_effect=fake_read):
+                self.assertEqual(self.metrics.resolve_cgroup_dir(cg_root), leaf)
+
+    def test_measure_link_skips_probes_and_records_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp) / "links.trace"
+            rc_probe = self.metrics.measure_link(
+                "llvm-host",
+                trace,
+                [sys.executable, "-c", "pass", "-o", "/tmp/cmTC_12345/cmTC_12345"],
+            )
+            self.assertEqual(rc_probe, 0)
+            self.assertFalse(trace.exists())
+
+            rc = self.metrics.measure_link(
+                "host-pgo-suite",
+                trace,
+                [sys.executable, "-c", "import sys; sys.exit(7)", "-o", "/tmp/out/train full$v3.exe"],
+            )
+            self.assertEqual(rc, 7)
+            lines = trace.read_text(encoding="ascii").splitlines()
+            self.assertEqual(len(lines), 1)
+            self.assertIsNotNone(self.metrics.LINK_MEAS.fullmatch(lines[0]), lines[0])
+            self.assertIn("link_meas host-pgo-suite train_full_v3.exe ", lines[0])
+            self.assertTrue(lines[0].endswith(" 7"))
+
+    def test_ninja_compile_stats_after_cursor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            nlog = Path(tmp) / ".ninja_log"
+            prefix = "# ninja log v5\n0\t1000\t1\told.o\t111\n"
+            nlog.write_text(prefix, encoding="utf-8", newline="\n")
+            cursor = [nlog.stat().st_ino, nlog.stat().st_size]
+            with nlog.open("a", encoding="utf-8", newline="\n") as fh:
+                fh.write("1000\t3000\t2\tsrc/a.cpp.o\t222\n")
+                fh.write("2000\t5000\t2\tsrc/b.cpp.o\t333\n")
+                fh.write("5000\t7500\t2\tbin/clang\t444\n")
+            stats = self.metrics.ninja_compile_stats(nlog, cursor)
+            self.assertIsNotNone(stats)
+            self.assertEqual(stats["targets"], 3)
+            self.assertEqual(stats["compile_targets"], 2)
+            self.assertAlmostEqual(stats["compile_wall_s"], 4.0, places=3)
+            self.assertAlmostEqual(stats["compile_edge_sum_s"], 5.0, places=3)
+            self.assertAlmostEqual(stats["max_compile_s"], 3.0, places=3)
+            self.assertEqual(stats["link_targets"], 1)
+            self.assertAlmostEqual(stats["link_wall_s"], 2.5, places=3)
+            self.assertAlmostEqual(stats["max_link_s"], 2.5, places=3)
+
+    def test_link_report_terminal_report_and_phase_summary(self) -> None:
+        import contextlib
+        import io
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            summary = self.metrics.link_report(
+                "host-pgo-suite",
+                [
+                    "link_meas host-pgo-suite a.exe 1.250000 2.500000 2048 0",
+                    "link_meas host-pgo-suite b.exe 0.500000 0.750000 4096 1",
+                    "link_meas host-pgo-suite bad.exe 1.0 1.0 100 0 ::error::secret",
+                    "link_meas other-phase c.exe 9.000000 9.000000 9999 0",
+                ],
+            )
+            self.metrics.terminal_report(
+                "main",
+                [
+                    "cc ffmpeg 10.0 2.0 1.5 0.5",
+                    "cc ffmpeg 11.0 2.0 1.5 0.5",
+                    "link ffmpeg 3 available 3.000000 8.000000 2048 1.200000 0",
+                    "build ffmpeg 3 available 1.100000 12 3 0",
+                    "build ffmpeg 3 token=secret 1.000000 0 0 0",
+                ],
+            )
+        out = buf.getvalue()
+        self.assertEqual(summary["links"], 2)
+        self.assertEqual(summary["failed"], 1)
+        self.assertAlmostEqual(summary["max_rss_mib"], 4.0, places=2)
+        self.assertIn("[link-summary] phase=host-pgo-suite links=2 total_wall_s=1.750 total_cpu_s=3.250 max_rss_mib=4.00 slowest=a.exe:1.250s failed=1", out)
+        self.assertIn("[terminal-compile] phase=main target=ffmpeg jobs=3 reason=available", out)
+        self.assertIn("calls=2 wall_s=3.000 span_s=3.000 cpu_s=4.000 avg_cpus=1.33", out)
+        self.assertIn("[thinlto-summary] phase=main target=ffmpeg links=1 total_wall_s=3.000 max_rss_mib=2.00 fallback_count=0 failed=0", out)
+        self.assertNotIn("secret", out)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plog = Path(tmp) / "phases.log"
+            plog.write_text(
+                "phase llvm-host 100.50 3.80 4096 1024.50 12 500\n"
+                "phase host-pgo-suite 20.25 1.50 2048 512.00 3 6\n"
+                "phase injected token=secret 1.00 1.00 1 1.00 1 1\n",
+                encoding="ascii",
+                newline="\n",
+            )
+            pbuf = io.StringIO()
+            with contextlib.redirect_stdout(pbuf):
+                self.metrics.phase_summary(plog)
+            pout = pbuf.getvalue()
+            self.assertIn("[toolchain-phase] phase=llvm-host wall_s=100.50 avg_cpus=3.80 cgroup_peak_mib=4096 link_max_rss_mib=1024.50 links=12 compile_targets=500", pout)
+            self.assertIn("[toolchain-phases] phases=2 total_wall_s=120.75 max_cgroup_peak_mib=4096 max_link_rss_mib=1024.50 total_links=15 total_compile_targets=506", pout)
+            self.assertNotIn("secret", pout)
 
 
 if __name__ == "__main__":

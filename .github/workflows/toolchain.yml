@@ -108,15 +108,36 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Identify build runner
+        run: python3 -B scripts/build_metrics.py runner || echo '[runner] unavailable'
+
       - name: Free runner disk space
         run: |
-          sudo rm -rf \
+          set -eo pipefail
+          start=$SECONDS
+          df -h /
+          delete_start=$SECONDS
+          cleanup_rc=0
+          # shellcheck disable=SC2016
+          printf '%s\0' \
             /usr/share/dotnet \
             /usr/local/lib/android \
             /opt/ghc \
-            /usr/local/share/boost
-          sudo docker image prune -af || true
+            /usr/local/share/boost \
+            /usr/local/.ghcup |
+            xargs -0 -n 1 -P 2 bash -c '
+              rc=0
+              sudo rm -rf -- "$1" || rc=$?
+              printf "[cleanup] path=%s elapsed_s=%s exit=%s\n" "$1" "$SECONDS" "$rc"
+              exit "$rc"
+            ' _ || cleanup_rc=$?
+          prune_start=$SECONDS
+          prune_rc=0
+          sudo docker image prune -af || prune_rc=$?
+          prune_s=$((SECONDS-prune_start))
           df -h /
+          echo "[cleanup] workers=2 delete_s=$((prune_start-delete_start)) delete_exit=$cleanup_rc docker_prune_s=$prune_s prune_exit=$prune_rc total_s=$((SECONDS-start))"
+          exit "$cleanup_rc"
 
       - name: Configure 6 GB swapfile
         run: |
@@ -210,15 +231,36 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Identify build runner
+        run: python3 -B scripts/build_metrics.py runner || echo '[runner] unavailable'
+
       - name: Free runner disk space
         run: |
-          sudo rm -rf \
+          set -eo pipefail
+          start=$SECONDS
+          df -h /
+          delete_start=$SECONDS
+          cleanup_rc=0
+          # shellcheck disable=SC2016
+          printf '%s\0' \
             /usr/share/dotnet \
             /usr/local/lib/android \
             /opt/ghc \
-            /usr/local/share/boost
-          sudo docker image prune -af || true
+            /usr/local/share/boost \
+            /usr/local/.ghcup |
+            xargs -0 -n 1 -P 2 bash -c '
+              rc=0
+              sudo rm -rf -- "$1" || rc=$?
+              printf "[cleanup] path=%s elapsed_s=%s exit=%s\n" "$1" "$SECONDS" "$rc"
+              exit "$rc"
+            ' _ || cleanup_rc=$?
+          prune_start=$SECONDS
+          prune_rc=0
+          sudo docker image prune -af || prune_rc=$?
+          prune_s=$((SECONDS-prune_start))
           df -h /
+          echo "[cleanup] workers=2 delete_s=$((prune_start-delete_start)) delete_exit=$cleanup_rc docker_prune_s=$prune_s prune_exit=$prune_rc total_s=$((SECONDS-start))"
+          exit "$cleanup_rc"
 
       - name: Configure 6 GB swapfile
         if: ${{ needs.resolve-inputs.outputs.repackage_only != 'true' }}
@@ -705,6 +747,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CLANG_VER: ${{ steps.meta.outputs.clang_ver }}
+          CLANG_FULL_VERSION: ${{ steps.meta.outputs.clang_full_version }}
+          LLVM_COMMIT: ${{ steps.meta.outputs.llvm_commit }}
+          RUST_TOOLCHAIN: ${{ steps.meta.outputs.rust_toolchain }}
           DATE_TAG: ${{ steps.meta.outputs.date_tag }}
           BUILT_UTC: ${{ steps.meta.outputs.built_utc }}
           MINGW_COMMIT: ${{ steps.meta.outputs.mingw_commit }}
