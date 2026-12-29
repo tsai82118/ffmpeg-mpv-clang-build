@@ -77,7 +77,11 @@ def check_license_policy(name: str, license_expr: str, *, nonfree_only: bool, li
             raise ManifestError(f"Package {name!r} uses forbidden license token {token!r}: {license_expr!r}")
     if "GPL-2.0-ONLY" in upper and " OR " not in upper:
         raise ManifestError(f"Package {name!r} uses incompatible license {license_expr!r}")
-    if license_mode == "gpl" and nonfree_only:
+    restricted = {
+        "fdk-aac", "libfdk-aac", "fdk-xhe-aac", "libfdk-xhe-aac", "mpeghdec",
+        "libmpeghdec", "libnpp", "cuda-nvcc", "decklink", "libndi-newtek",
+    }
+    if license_mode == "gpl" and (nonfree_only or name.lower().replace("_", "-") in restricted):
         raise ManifestError(f"Package {name!r} is nonfree_only and forbidden in --license gpl builds.")
 
 
@@ -169,6 +173,11 @@ def validate_manifest(
         deps = pkg.get("depends", [])
         if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
             raise ManifestError(f"Package {name!r} depends must be a list of strings.")
+        if profile == "full":
+            extra = pkg.get("full_depends", [])
+            if not isinstance(extra, list) or not all(isinstance(d, str) for d in extra):
+                raise ManifestError(f"Package {name!r} full_depends must be a list of strings.")
+            deps = [*deps, *extra]
         for dep in deps:
             if dep not in seen_index:
                 raise ManifestError(f"Package {name!r} depends on {dep!r}, which is missing from profile {profile!r}.")
@@ -567,11 +576,48 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     return 0
 
 
+def validate_pins(pinned: dict[str, Any], args: argparse.Namespace) -> None:
+    """Bind the handoff to the requested DAG, licenses, exact sources and metadata."""
+    packages, digest, order = validate_manifest(
+        args.manifest, profile=args.profile, channel=args.channel, license_mode=args.license,
+        repo_root=args.repo_root, ffmpeg_ref=args.ffmpeg_ref, mpv_ref=args.mpv_ref,
+    )
+    for key, expected in (("manifest_sha256", digest), ("order", order), ("license", args.license),
+                          ("profile", args.profile), ("channel", args.channel)):
+        if pinned.get(key) != expected:
+            raise ManifestError(f"Pinned {key} mismatch")
+    resolved = pinned.get("packages", {})
+    if set(resolved) != set(packages):
+        raise ManifestError("Pinned package set mismatch")
+    for name in order:
+        actual = dict(resolved[name])
+        commit = actual.pop("commit", "")
+        expected_pkg = packages[name]
+        extras = [dict(e) for e in actual.get("extra_repos", [])]
+        for extra in extras:
+            revision = extra.pop("commit", "")
+            ref = extra["ref"]
+            if not GIT_SHA_RE.fullmatch(revision) or (GIT_SHA_RE.fullmatch(ref) and revision != ref):
+                raise ManifestError(f"Invalid extra revision for {name}")
+        actual["extra_repos"] = extras
+        if actual != expected_pkg or not GIT_SHA_RE.fullmatch(commit):
+            raise ManifestError(f"Invalid pinned entry for {name}")
+        ref = actual.get("ref", actual.get("sha256", ""))
+        if GIT_SHA_RE.fullmatch(ref) and commit != ref:
+            raise ManifestError(f"Immutable source mismatch for {name}")
+        if name in {"ffmpeg", "mpv"} and (
+            pinned.get(name + "_commit") != commit or pinned.get(name + "_ref") != ref
+        ):
+            raise ManifestError(f"Inconsistent pinned metadata for {name}")
+
+
 def cmd_list_stages(args: argparse.Namespace) -> int:
     pinned = _load_pinned(args.pinned)
+    if args.manifest:
+        validate_pins(pinned, args)
     for name in pinned["order"]:
         entry = pinned["packages"][name]
-        print(f"{name}\t{entry['stage']}")
+        print(f"{name}\t{entry['stage']}\t{entry.get('ref', '')}")
     return 0
 
 
@@ -660,6 +706,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_list = sub.add_parser("list-stages", help="Print <package>\\t<stage> in profile DAG order")
     p_list.add_argument("--pinned", type=Path, required=True)
+    p_list.add_argument("--manifest", type=Path)
+    p_list.add_argument("--profile")
+    p_list.add_argument("--channel")
+    p_list.add_argument("--license")
+    p_list.add_argument("--repo-root", type=Path)
+    p_list.add_argument("--ffmpeg-ref", default="")
+    p_list.add_argument("--mpv-ref", default="")
     p_list.set_defaults(func=cmd_list_stages)
 
     p_rev = sub.add_parser("write-revisions", help="Write revisions.json compatible with release_revisions.py")

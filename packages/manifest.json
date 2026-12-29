@@ -43,6 +43,108 @@
       "nv-codec-headers",
       "ffmpeg",
       "mpv"
+    ],
+    "full": [
+      "zlib",
+      "libiconv",
+      "freetype",
+      "fribidi",
+      "harfbuzz",
+      "libunibreak",
+      "libass",
+      "vulkan-shim-loader",
+      "lcms2",
+      "shaderc",
+      "spirv-cross",
+      "libplacebo",
+      "luajit",
+      "sdl2",
+      "nv-codec-headers",
+      "openssl",
+      "libzimg",
+      "libsoxr",
+      "brotli",
+      "highway",
+      "libjxl",
+      "libpng",
+      "libopenjpeg",
+      "libaribcaption",
+      "libaribb24",
+      "x264",
+      "x265",
+      "svt-av1",
+      "aom",
+      "dav1d",
+      "rav1e",
+      "vvenc",
+      "vvdec",
+      "oapv",
+      "xeve",
+      "xevd",
+      "svt-jpeg-xs",
+      "kvazaar",
+      "openh264",
+      "lcevcdec",
+      "liblc3",
+      "twolame",
+      "shine",
+      "speex",
+      "codec2",
+      "ilbc",
+      "opus",
+      "libogg",
+      "vorbis",
+      "lame",
+      "avisynth",
+      "vapoursynth",
+      "amf",
+      "libvpl",
+      "vmaf",
+      "gmp",
+      "curl",
+      "dlfcn",
+      "ladspa",
+      "frei0r",
+      "opencl-headers",
+      "opencl-icd",
+      "libvidstab",
+      "libqrencode",
+      "libquirc",
+      "chromaprint",
+      "librist",
+      "libzmq",
+      "librabbitmq",
+      "libcaca",
+      "libcdio",
+      "libcdio-paranoia",
+      "libflite",
+      "lv2",
+      "zix",
+      "serd",
+      "sord",
+      "sratom",
+      "lilv",
+      "libxml2",
+      "expat",
+      "libffi",
+      "libpcre2",
+      "glib",
+      "pixman",
+      "fontconfig",
+      "cairo",
+      "liblensfun",
+      "pango",
+      "libjpeg-turbo",
+      "gdk-pixbuf",
+      "librsvg",
+      "yaml-cpp",
+      "pystring",
+      "minizip-ng",
+      "imath",
+      "opencolorio",
+      "whisper",
+      "ffmpeg",
+      "mpv"
     ]
   },
   "packages": {
@@ -244,6 +346,65 @@
         "libplacebo",
         "sdl2",
         "nv-codec-headers"
+      ],
+      "full_depends": [
+        "openssl",
+        "libzimg",
+        "libsoxr",
+        "libjxl",
+        "libopenjpeg",
+        "libaribcaption",
+        "libaribb24",
+        "x264",
+        "x265",
+        "svt-av1",
+        "aom",
+        "dav1d",
+        "rav1e",
+        "vvenc",
+        "vvdec",
+        "oapv",
+        "xeve",
+        "xevd",
+        "svt-jpeg-xs",
+        "kvazaar",
+        "openh264",
+        "lcevcdec",
+        "liblc3",
+        "twolame",
+        "shine",
+        "speex",
+        "codec2",
+        "ilbc",
+        "opus",
+        "vorbis",
+        "lame",
+        "avisynth",
+        "vapoursynth",
+        "amf",
+        "libvpl",
+        "vmaf",
+        "gmp",
+        "curl",
+        "frei0r",
+        "ladspa",
+        "opencl-icd",
+        "libvidstab",
+        "libqrencode",
+        "libquirc",
+        "chromaprint",
+        "librist",
+        "libzmq",
+        "librabbitmq",
+        "libcaca",
+        "libcdio-paranoia",
+        "libflite",
+        "lilv",
+        "cairo",
+        "liblensfun",
+        "librsvg",
+        "opencolorio",
+        "whisper"
       ]
     },
     "mpv": {
@@ -265,7 +426,941 @@
         "libplacebo",
         "luajit",
         "ffmpeg"
+      ],
+      "full_depends": [
+        "libzimg",
+        "vapoursynth",
+        "curl"
       ]
+    },
+    "openssl": {
+      "stage": "scripts.d/51-foundations.sh",
+      "source_type": "git",
+      "repo": "https://github.com/openssl/openssl.git",
+      "ref": "openssl-4.1.1",
+      "license": "Apache-2.0",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "libzimg": {
+      "stage": "scripts.d/51-foundations.sh",
+      "source_type": "git",
+      "repo": "https://github.com/sekrit-twc/zimg.git",
+      "ref": "release-3.0.6",
+      "license": "WTFPL",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "libsoxr": {
+      "stage": "scripts.d/51-foundations.sh",
+      "source_type": "git",
+      "repo": "https://git.code.sf.net/p/soxr/code",
+      "ref": "0.1.3",
+      "license": "LGPL-2.1-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "brotli": {
+      "stage": "scripts.d/51-foundations.sh",
+      "source_type": "git",
+      "repo": "https://github.com/google/brotli.git",
+      "ref": "v1.2.1",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "highway": {
+      "stage": "scripts.d/51-foundations.sh",
+      "source_type": "git",
+      "repo": "https://github.com/google/highway.git",
+      "ref": "1.4.0",
+      "license": "Apache-2.0",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "libjxl": {
+      "stage": "scripts.d/51-foundations.sh",
+      "source_type": "git",
+      "repo": "https://github.com/libjxl/libjxl.git",
+      "ref": "v0.13.0",
+      "license": "BSD-3-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "brotli",
+        "highway",
+        "lcms2"
+      ]
+    },
+    "libpng": {
+      "stage": "scripts.d/51-foundations.sh",
+      "source_type": "git",
+      "repo": "https://github.com/pnggroup/libpng.git",
+      "ref": "v1.6.59",
+      "license": "libpng-2.0",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "zlib"
+      ]
+    },
+    "libopenjpeg": {
+      "stage": "scripts.d/51-foundations.sh",
+      "source_type": "git",
+      "repo": "https://github.com/uclouvain/openjpeg.git",
+      "ref": "v2.5.4",
+      "license": "BSD-2-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "libaribcaption": {
+      "stage": "scripts.d/51-foundations.sh",
+      "source_type": "git",
+      "repo": "https://github.com/xqq/libaribcaption.git",
+      "ref": "v1.1.2",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "libaribb24": {
+      "stage": "scripts.d/51-foundations.sh",
+      "source_type": "git",
+      "repo": "https://github.com/nkoriyama/aribb24.git",
+      "ref": "v1.0.3",
+      "license": "GPL-3.0-or-later",
+      "gpl_only": true,
+      "nonfree_only": false,
+      "depends": [
+        "libpng"
+      ]
+    },
+    "x264": {
+      "stage": "scripts.d/55-video.sh",
+      "source_type": "git",
+      "repo": "https://code.videolan.org/videolan/x264.git",
+      "ref": "stable",
+      "license": "GPL-2.0-or-later",
+      "gpl_only": true,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "x265": {
+      "stage": "scripts.d/55-video.sh",
+      "source_type": "git",
+      "repo": "https://github.com/Multicorewareinc/x265.git",
+      "ref": "4.4",
+      "license": "GPL-2.0-or-later",
+      "gpl_only": true,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "svt-av1": {
+      "stage": "scripts.d/55-video.sh",
+      "source_type": "git",
+      "repo": "https://github.com/AOMediaCodec/SVT-AV1.git",
+      "ref": "v4.3.1",
+      "license": "BSD-3-Clause-Clear",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "aom": {
+      "stage": "scripts.d/55-video.sh",
+      "source_type": "git",
+      "repo": "https://aomedia.googlesource.com/aom",
+      "ref": "v3.15.3",
+      "license": "BSD-2-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "dav1d": {
+      "stage": "scripts.d/55-video.sh",
+      "source_type": "git",
+      "repo": "https://code.videolan.org/videolan/dav1d.git",
+      "ref": "1.6.0",
+      "license": "BSD-2-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "rav1e": {
+      "stage": "scripts.d/55-video.sh",
+      "source_type": "git",
+      "repo": "https://github.com/xiph/rav1e.git",
+      "ref": "v0.8.1",
+      "license": "BSD-2-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "vvenc": {
+      "stage": "scripts.d/55-video.sh",
+      "source_type": "git",
+      "repo": "https://github.com/fraunhoferhhi/vvenc.git",
+      "ref": "v1.14.0",
+      "license": "BSD-3-Clause-Clear",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "vvdec": {
+      "stage": "scripts.d/55-video.sh",
+      "source_type": "git",
+      "repo": "https://github.com/fraunhoferhhi/vvdec.git",
+      "ref": "v3.3.0",
+      "license": "BSD-3-Clause-Clear",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [],
+      "extra_repos": [
+        {
+          "name": "vvdec-integration",
+          "subdir": "ffmpeg-integration",
+          "repo": "https://github.com/fraunhoferhhi/vvdec.wiki.git",
+          "ref": "26d34a013d90a901c69dcd0a19b67633bf0e4ee8",
+          "license": "LGPL-2.1-or-later"
+        }
+      ]
+    },
+    "oapv": {
+      "stage": "scripts.d/55-video.sh",
+      "source_type": "git",
+      "repo": "https://github.com/AcademySoftwareFoundation/openapv.git",
+      "ref": "v1.1.4.0",
+      "license": "BSD-3-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "xeve": {
+      "stage": "scripts.d/55-video.sh",
+      "source_type": "git",
+      "repo": "https://github.com/mpeg5/xeve.git",
+      "ref": "v0.7.1",
+      "license": "BSD-3-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "xevd": {
+      "stage": "scripts.d/55-video.sh",
+      "source_type": "git",
+      "repo": "https://github.com/mpeg5/xevd.git",
+      "ref": "v0.8.0",
+      "license": "BSD-3-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "svt-jpeg-xs": {
+      "stage": "scripts.d/55-video.sh",
+      "source_type": "git",
+      "repo": "https://github.com/OpenVisualCloud/SVT-JPEG-XS.git",
+      "ref": "v0.10.0",
+      "license": "BSD-2-Clause-Patent",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "kvazaar": {
+      "stage": "scripts.d/55-video.sh",
+      "source_type": "git",
+      "repo": "https://github.com/ultravideo/kvazaar.git",
+      "ref": "v2.3.2",
+      "license": "BSD-3-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "openh264": {
+      "stage": "scripts.d/55-video.sh",
+      "source_type": "git",
+      "repo": "https://github.com/cisco/openh264.git",
+      "ref": "v2.7.0",
+      "license": "BSD-2-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "lcevcdec": {
+      "stage": "scripts.d/55-video.sh",
+      "source_type": "git",
+      "repo": "https://github.com/v-novaltd/LCEVCdec.git",
+      "ref": "4.3.2",
+      "license": "BSD-3-Clause-Clear",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "liblc3": {
+      "stage": "scripts.d/60-audio.sh",
+      "source_type": "git",
+      "repo": "https://github.com/google/liblc3.git",
+      "ref": "v1.1.3",
+      "license": "Apache-2.0",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "twolame": {
+      "stage": "scripts.d/60-audio.sh",
+      "source_type": "git",
+      "repo": "https://github.com/njh/twolame.git",
+      "ref": "0.4.0",
+      "license": "LGPL-2.1-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "shine": {
+      "stage": "scripts.d/60-audio.sh",
+      "source_type": "git",
+      "repo": "https://github.com/toots/shine.git",
+      "ref": "v4.0.1",
+      "license": "LGPL-2.0-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "speex": {
+      "stage": "scripts.d/60-audio.sh",
+      "source_type": "git",
+      "repo": "https://github.com/xiph/speex.git",
+      "ref": "Speex-1.2.1",
+      "license": "BSD-3-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "codec2": {
+      "stage": "scripts.d/60-audio.sh",
+      "source_type": "git",
+      "repo": "https://github.com/drowe67/codec2.git",
+      "ref": "1.3.0",
+      "license": "LGPL-2.1-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "ilbc": {
+      "stage": "scripts.d/60-audio.sh",
+      "source_type": "git",
+      "repo": "https://github.com/TimothyGu/libilbc.git",
+      "ref": "v3.0.4",
+      "license": "BSD-3-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [],
+      "submodules": true
+    },
+    "opus": {
+      "stage": "scripts.d/60-audio.sh",
+      "source_type": "git",
+      "repo": "https://github.com/xiph/opus.git",
+      "ref": "v1.6.1",
+      "license": "BSD-3-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "libogg": {
+      "stage": "scripts.d/60-audio.sh",
+      "source_type": "git",
+      "repo": "https://github.com/xiph/ogg.git",
+      "ref": "v1.3.6",
+      "license": "BSD-3-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "vorbis": {
+      "stage": "scripts.d/60-audio.sh",
+      "source_type": "git",
+      "repo": "https://github.com/xiph/vorbis.git",
+      "ref": "v1.3.7",
+      "license": "BSD-3-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "libogg"
+      ]
+    },
+    "avisynth": {
+      "stage": "scripts.d/64-accelerators.sh",
+      "source_type": "git",
+      "repo": "https://github.com/AviSynth/AviSynthPlus.git",
+      "ref": "v3.7.6",
+      "license": "GPL-2.0-or-later",
+      "gpl_only": true,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "vapoursynth": {
+      "stage": "scripts.d/64-accelerators.sh",
+      "source_type": "git",
+      "repo": "https://github.com/vapoursynth/vapoursynth.git",
+      "ref": "R83",
+      "license": "LGPL-2.1-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "amf": {
+      "stage": "scripts.d/64-accelerators.sh",
+      "source_type": "git",
+      "repo": "https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git",
+      "ref": "v1.5.3",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "libvpl": {
+      "stage": "scripts.d/64-accelerators.sh",
+      "source_type": "git",
+      "repo": "https://github.com/intel/libvpl.git",
+      "ref": "v2.18.0",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "vmaf": {
+      "stage": "scripts.d/64-accelerators.sh",
+      "source_type": "git",
+      "repo": "https://github.com/Netflix/vmaf.git",
+      "ref": "v3.2.1",
+      "license": "BSD-2-Clause-Patent",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "lame": {
+      "stage": "scripts.d/60-audio.sh",
+      "source_type": "tarball",
+      "url": "https://downloads.sourceforge.net/project/lame/lame/3.100/lame-3.100.tar.gz",
+      "sha256": "ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e",
+      "license": "LGPL-2.0-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "curl": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://github.com/curl/curl.git",
+      "ref": "curl-8_24_0",
+      "license": "curl",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "openssl",
+        "zlib"
+      ]
+    },
+    "dlfcn": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://github.com/dlfcn-win32/dlfcn-win32.git",
+      "ref": "v1.4.2",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "frei0r": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://github.com/dyne/frei0r.git",
+      "ref": "v3.10.0",
+      "license": "GPL-2.0-or-later",
+      "gpl_only": true,
+      "nonfree_only": false,
+      "depends": [
+        "dlfcn"
+      ]
+    },
+    "opencl-headers": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://github.com/KhronosGroup/OpenCL-Headers.git",
+      "ref": "v2026.12.21",
+      "license": "Apache-2.0",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "opencl-icd": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://github.com/KhronosGroup/OpenCL-ICD-Loader.git",
+      "ref": "v2026.12.21",
+      "license": "Apache-2.0",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "opencl-headers"
+      ]
+    },
+    "libvidstab": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://github.com/georgmartius/vid.stab.git",
+      "ref": "v1.1.2",
+      "license": "GPL-2.0-or-later",
+      "gpl_only": true,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "libqrencode": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://github.com/fukuchi/libqrencode.git",
+      "ref": "v4.1.1",
+      "license": "LGPL-2.1-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "libquirc": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://github.com/dlbeer/quirc.git",
+      "ref": "v1.2",
+      "license": "ISC",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "chromaprint": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://github.com/acoustid/chromaprint.git",
+      "ref": "v1.6.2",
+      "license": "LGPL-2.1-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [],
+      "extra_repos": [
+        {
+          "name": "kissfft",
+          "subdir": "kissfft",
+          "repo": "https://github.com/mborgerding/kissfft.git",
+          "ref": "131.2.0",
+          "license": "BSD-3-Clause"
+        }
+      ]
+    },
+    "librist": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://code.videolan.org/rist/librist.git",
+      "ref": "v0.2.21",
+      "license": "BSD-2-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "libzmq": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://github.com/zeromq/libzmq.git",
+      "ref": "v4.3.5",
+      "license": "MPL-2.0",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "librabbitmq": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://github.com/alanxz/rabbitmq-c.git",
+      "ref": "v0.18.2",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "openssl"
+      ]
+    },
+    "libcaca": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://github.com/cacalabs/libcaca.git",
+      "ref": "v0.99.beta20",
+      "license": "WTFPL",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "libiconv"
+      ]
+    },
+    "libflite": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://github.com/festvox/flite.git",
+      "ref": "v2.2",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "lv2": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://gitlab.com/lv2/lv2.git",
+      "ref": "v1.18.10",
+      "license": "ISC",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "zix": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://gitlab.com/drobilla/zix.git",
+      "ref": "v0.8.2",
+      "license": "ISC",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "serd": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://gitlab.com/drobilla/serd.git",
+      "ref": "v0.32.10",
+      "license": "ISC",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "sord": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://gitlab.com/drobilla/sord.git",
+      "ref": "v0.16.22",
+      "license": "ISC",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "serd",
+        "zix"
+      ]
+    },
+    "sratom": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://gitlab.com/lv2/sratom.git",
+      "ref": "v0.6.22",
+      "license": "ISC",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "lv2",
+        "sord"
+      ]
+    },
+    "lilv": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "git",
+      "repo": "https://gitlab.com/lv2/lilv.git",
+      "ref": "v0.28.0",
+      "license": "ISC",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "sratom"
+      ]
+    },
+    "libxml2": {
+      "stage": "scripts.d/70-graphics.sh",
+      "source_type": "git",
+      "repo": "https://github.com/GNOME/libxml2.git",
+      "ref": "v2.15.4",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "zlib",
+        "libiconv"
+      ]
+    },
+    "expat": {
+      "stage": "scripts.d/70-graphics.sh",
+      "source_type": "git",
+      "repo": "https://github.com/libexpat/libexpat.git",
+      "ref": "R_2_11_0",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "libffi": {
+      "stage": "scripts.d/70-graphics.sh",
+      "source_type": "git",
+      "repo": "https://github.com/libffi/libffi.git",
+      "ref": "v3.8.3",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "libpcre2": {
+      "stage": "scripts.d/70-graphics.sh",
+      "source_type": "git",
+      "repo": "https://github.com/PCRE2Project/pcre2.git",
+      "ref": "pcre2-10.50",
+      "license": "BSD-3-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "glib": {
+      "stage": "scripts.d/70-graphics.sh",
+      "source_type": "git",
+      "repo": "https://github.com/GNOME/glib.git",
+      "ref": "2.90.3",
+      "license": "LGPL-2.1-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "libffi",
+        "libpcre2",
+        "libiconv",
+        "zlib"
+      ],
+      "extra_repos": [
+        {
+          "name": "proxy-libintl",
+          "subdir": "subprojects/proxy-libintl-0.5",
+          "repo": "https://github.com/frida/proxy-libintl.git",
+          "ref": "0.5",
+          "license": "LGPL-2.0-or-later"
+        }
+      ]
+    },
+    "pixman": {
+      "stage": "scripts.d/70-graphics.sh",
+      "source_type": "git",
+      "repo": "https://gitlab.freedesktop.org/pixman/pixman.git",
+      "ref": "pixman-0.46.4",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "fontconfig": {
+      "stage": "scripts.d/70-graphics.sh",
+      "source_type": "git",
+      "repo": "https://gitlab.freedesktop.org/fontconfig/fontconfig.git",
+      "ref": "2.19.0",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "freetype",
+        "expat"
+      ]
+    },
+    "cairo": {
+      "stage": "scripts.d/70-graphics.sh",
+      "source_type": "git",
+      "repo": "https://gitlab.freedesktop.org/cairo/cairo.git",
+      "ref": "1.18.6",
+      "license": "LGPL-2.1-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "pixman",
+        "libpng",
+        "fontconfig",
+        "glib"
+      ]
+    },
+    "liblensfun": {
+      "stage": "scripts.d/70-graphics.sh",
+      "source_type": "git",
+      "repo": "https://github.com/lensfun/lensfun.git",
+      "ref": "v0.3.95",
+      "license": "LGPL-3.0-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "glib"
+      ]
+    },
+    "pango": {
+      "stage": "scripts.d/70-graphics.sh",
+      "source_type": "git",
+      "repo": "https://github.com/GNOME/pango.git",
+      "ref": "1.58.3",
+      "license": "LGPL-2.1-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "cairo",
+        "harfbuzz",
+        "fribidi"
+      ]
+    },
+    "libjpeg-turbo": {
+      "stage": "scripts.d/70-graphics.sh",
+      "source_type": "git",
+      "repo": "https://github.com/libjpeg-turbo/libjpeg-turbo.git",
+      "ref": "3.2.2",
+      "license": "BSD-3-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "gdk-pixbuf": {
+      "stage": "scripts.d/70-graphics.sh",
+      "source_type": "git",
+      "repo": "https://github.com/GNOME/gdk-pixbuf.git",
+      "ref": "2.44.8",
+      "license": "LGPL-2.1-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "glib",
+        "libjpeg-turbo",
+        "libpng"
+      ]
+    },
+    "librsvg": {
+      "stage": "scripts.d/70-graphics.sh",
+      "source_type": "git",
+      "repo": "https://gitlab.gnome.org/GNOME/librsvg.git",
+      "ref": "2.63.5",
+      "license": "LGPL-2.1-or-later",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "pango",
+        "gdk-pixbuf",
+        "libxml2"
+      ]
+    },
+    "yaml-cpp": {
+      "stage": "scripts.d/74-color-speech.sh",
+      "source_type": "git",
+      "repo": "https://github.com/jbeder/yaml-cpp.git",
+      "ref": "yaml-cpp-0.9.0",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "pystring": {
+      "stage": "scripts.d/74-color-speech.sh",
+      "source_type": "git",
+      "repo": "https://github.com/imageworks/pystring.git",
+      "ref": "v1.2.0",
+      "license": "BSD-3-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "minizip-ng": {
+      "stage": "scripts.d/74-color-speech.sh",
+      "source_type": "git",
+      "repo": "https://github.com/zlib-ng/minizip-ng.git",
+      "ref": "4.2.2",
+      "license": "Zlib",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "zlib"
+      ]
+    },
+    "imath": {
+      "stage": "scripts.d/74-color-speech.sh",
+      "source_type": "git",
+      "repo": "https://github.com/AcademySoftwareFoundation/Imath.git",
+      "ref": "v3.2.3",
+      "license": "BSD-3-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "opencolorio": {
+      "stage": "scripts.d/74-color-speech.sh",
+      "source_type": "git",
+      "repo": "https://github.com/AcademySoftwareFoundation/OpenColorIO.git",
+      "ref": "v2.6.0",
+      "license": "BSD-3-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": [
+        "yaml-cpp",
+        "pystring",
+        "minizip-ng",
+        "imath",
+        "expat"
+      ]
+    },
+    "whisper": {
+      "stage": "scripts.d/74-color-speech.sh",
+      "source_type": "git",
+      "repo": "https://github.com/ggml-org/whisper.cpp.git",
+      "ref": "v1.9.6",
+      "license": "MIT",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "gmp": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "tarball",
+      "url": "https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz",
+      "sha256": "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898",
+      "license": "LGPL-3.0-or-later",
+      "depends": [],
+      "gpl_only": false,
+      "nonfree_only": false
+    },
+    "ladspa": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "tarball",
+      "url": "https://www.ladspa.org/download/ladspa_sdk_1.17.tgz",
+      "sha256": "27d24f279e4b81bd17ecbdcc38e4c42991bb388826c0b200067ce0eb59d3da5b",
+      "license": "LGPL-2.1-or-later",
+      "depends": [
+        "dlfcn"
+      ],
+      "gpl_only": false,
+      "nonfree_only": false
+    },
+    "libcdio": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "tarball",
+      "url": "https://ftp.gnu.org/gnu/libcdio/libcdio-2.1.0.tar.bz2",
+      "sha256": "8550e9589dbd594bfac93b81ecf129b1dc9d0d51e90f9696f1b2f9b2af32712b",
+      "license": "GPL-3.0-or-later",
+      "depends": [],
+      "gpl_only": true,
+      "nonfree_only": false
+    },
+    "libcdio-paranoia": {
+      "stage": "scripts.d/66-filters.sh",
+      "source_type": "tarball",
+      "url": "https://ftp.gnu.org/gnu/libcdio/libcdio-paranoia-10.2+2.0.2.tar.bz2",
+      "sha256": "186892539dedd661276014d71318c8c8f97ecb1250a86625256abd4defbf0d0c",
+      "license": "GPL-3.0-or-later",
+      "depends": [
+        "libcdio"
+      ],
+      "gpl_only": true,
+      "nonfree_only": false
     }
   }
 }

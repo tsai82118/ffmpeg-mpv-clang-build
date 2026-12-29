@@ -55,9 +55,19 @@ def copy_third_party_notices(src_dir: Path | None, out_dir: Path) -> list[str]:
         for dname in dir_names:
             cand = src_dir / dname / src_rel
             if cand.is_file():
-                write_utf8_lf(dest_dir / dst_name, cand.read_text(encoding="utf-8", errors="replace"))
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                (dest_dir / dst_name).write_bytes(cand.read_bytes())
                 copied.append(dst_name)
                 break
+    # Include the remaining upstream terms without decoding or rewriting them.
+    for cand in sorted(src_dir.glob("*/*")):
+        if cand.is_file() and not cand.is_symlink() and cand.name.startswith(("LICENSE", "COPYING", "NOTICE", "PATENTS")):
+            if any(cand.parent.name in names and cand.name == rel for names, rel, _ in targets):
+                continue
+            name = f"{cand.parent.name}-{cand.name}"
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            (dest_dir / name).write_bytes(cand.read_bytes())
+            copied.append(name)
     return copied
 
 
@@ -98,6 +108,11 @@ def main() -> int:
     write_utf8_lf(args.out_dir / "LICENSE.txt", license_text)
 
     copied_third_party = copy_third_party_notices(args.src_dir, args.out_dir)
+    if json.loads(args.revisions.read_text(encoding="utf-8")).get("profile") == "full":
+        mandatory = {"vvenc-LICENSE.txt", "vvdec-LICENSE.txt", "lcevcdec-LICENSE.md", "lcevcdec-COPYING.txt"}
+        missing = mandatory.difference(copied_third_party)
+        if missing:
+            raise SystemExit(f"Missing mandatory verbatim notices: {sorted(missing)}")
 
     rev_dst = args.out_dir / "revisions.json"
     if args.revisions.resolve() != rev_dst.resolve():

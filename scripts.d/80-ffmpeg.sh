@@ -45,7 +45,46 @@ if [[ "$LICENSE" == "nonfree" ]]; then
     LICENSE_FLAGS+=(--enable-nonfree)
 fi
 
-if ! "$SRC_DIR/configure" \
+probe=0
+FEATURES=(--enable-schannel --disable-opencl)
+if [[ "$PROFILE" == full ]]; then
+    if ! grep -q -- '--enable-libvvdec' "$SRC_DIR/configure"; then
+        git -C "$SRC_DIR" apply --check "$WORK_DIR/vvdec.patch"
+        git -C "$SRC_DIR" apply "$WORK_DIR/vvdec.patch"
+    fi
+    # The tagged C API takes the lens and focal length at correction time.
+    if grep -q 'lf_modifier_create(lensfun->lens,' "$SRC_DIR/libavfilter/vf_lensfun.c" &&
+       grep -A1 'lf_modifier_create (' "$PREFIX/include/lensfun/lensfun.h" | grep -q 'float imgcrop, int imgwidth'; then
+        sed -i -E '
+            /lf_modifier_create\(lensfun->lens,/,+1 {
+                s/lf_modifier_create\(lensfun->lens,/lf_modifier_create(/
+                /lensfun->focal_length,/d
+            }
+            s/(lf_modifier_enable_(tca_correction|distortion_correction|vignetting_correction|projection_transform)\(lensfun->modifier)([,)])/\1, lensfun->lens, lensfun->focal_length\3/
+        ' "$SRC_DIR/libavfilter/vf_lensfun.c"
+    fi
+    probe=1
+    FULL_CFLAGS="-DLIBTWOLAME_STATIC -DZMQ_STATIC -DCURL_STATICLIB -DRABBITMQ_STATIC"
+    FEATURES=(
+        --enable-openssl --disable-schannel --enable-opencl
+        --enable-gmp --enable-libcurl --enable-frei0r --enable-ladspa --enable-libvidstab
+        --enable-libqrencode --enable-libquirc --enable-chromaprint --enable-librist
+        --enable-libzmq --enable-librabbitmq --enable-libcaca --enable-libcdio --enable-libflite
+        --enable-lv2 --enable-cairo --enable-liblensfun --enable-librsvg
+        --enable-libopencolorio --enable-whisper
+        --enable-libzimg --enable-libsoxr --enable-libjxl --enable-libopenjpeg
+        --enable-libaribcaption --enable-libaribb24
+        --enable-libx264 --enable-libx265 --enable-libsvtav1 --enable-libaom
+        --enable-libdav1d --enable-librav1e --enable-libvvenc --enable-libvvdec
+        --enable-liboapv --enable-libxeve --enable-libxevd --enable-libsvtjpegxs
+        --enable-libkvazaar --enable-libopenh264 --enable-liblcevc-dec
+        --enable-liblc3 --enable-libtwolame --enable-libshine --enable-libspeex
+        --enable-libcodec2 --enable-libilbc --enable-libopus --enable-libvorbis --enable-libmp3lame
+        --enable-avisynth --enable-vapoursynth --enable-amf --enable-libvpl --enable-libvmaf
+    )
+fi
+
+if ! CONF="$probe" "$SRC_DIR/configure" \
     --prefix="$PREFIX" \
     --arch=x86_64 \
     --target-os=mingw32 \
@@ -65,7 +104,7 @@ if ! "$SRC_DIR/configure" \
     --enable-lto=thin \
     --enable-zlib \
     --enable-iconv \
-    --enable-schannel \
+    "${FEATURES[@]}" \
     --enable-libass \
     --enable-libfreetype \
     --enable-libfribidi \
@@ -84,7 +123,6 @@ if ! "$SRC_DIR/configure" \
     --enable-ffplay \
     --disable-doc \
     --disable-debug \
-    --disable-opencl \
     --disable-libxcb \
     --disable-xlib \
     --disable-vaapi \
@@ -93,7 +131,7 @@ if ! "$SRC_DIR/configure" \
     --disable-alsa \
     --disable-bzlib \
     --disable-lzma \
-    --extra-cflags="-I${PREFIX}/include" \
+    --extra-cflags="-I${PREFIX}/include ${FULL_CFLAGS:-}" \
     --extra-cxxflags="-I${PREFIX}/include" \
     --extra-ldflags="-L${PREFIX}/lib -Wl,--guard-cf" \
     --extra-libs="-lc++ -lc++abi -lwinpthread"; then

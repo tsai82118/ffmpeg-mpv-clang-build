@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Check full archives on the builder, then compare their small attestations across runners."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import zipfile
+
+from manifest_tool import GIT_SHA_RE, sha256_file
+from release_revisions import check_archives, merge_revisions
+
+ARCHES = ("x86-64-v3", "x86-64")
+PRODUCTS = ("ffmpeg", "mpv")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def archive_name(product, arch, stamp):
+    return f"{product}-gpl-win64-clang-{arch}-cfg-{stamp}.zip"
+
+
+def inspect_build(root, arch, stamp):
+    sidecar = root / "revisions.json"
+    revisions = json.loads(sidecar.read_bytes())
+    check_archives({arch: sidecar})
+    result = {}
+    checksums = []
+    for product in PRODUCTS:
+        name = archive_name(product, arch, stamp)
+        path = root / name
+        digest = sha256_file(path)
+        checksums.append(f"{digest}  {name}")
+        with zipfile.ZipFile(path) as archive:
+            report = json.loads(archive.read("build-report.json"))
+            for key, expected in {
+                "Package": product, "Profile": "full", "License": "gpl",
+                "GccArch": f"clang-{arch}", "RuntimeVerified": True,
+                "FFmpegCommit": revisions["ffmpeg_commit"],
+                "ManifestSha256": revisions["manifest_sha256"],
+                "ToolchainDigest": revisions["toolchain_digest"],
+            }.items():
+                require(report.get(key) == expected, f"{name}: mismatched {key}")
+            if product == "ffmpeg":
+                for key in ("HasWave3Parity", "HasLibvmaf", "X264BitDepthMultilib"):
+                    require(report.get(key) is True, f"{name}: {key} missing")
+            else:
+                require(report["CuratedShaders"]["GlslCount"] == 25, "incomplete curated pack")
+                shaders = sorted(p for p in archive.namelist() if p.endswith(".glsl"))
+                require(len(shaders) == 25, "wrong shader count")
+                result["shaders"] = {p: hashlib.sha256(archive.read(p)).hexdigest() for p in shaders}
+            require(archive.read("LICENSE.txt") == Path("licenses/GPL-3.0.txt").read_bytes(),
+                    "archive GPL text differs from canonical copy")
+            result[product] = {"filename": name, "sha256": digest, "size": path.stat().st_size}
+    require(checksums == (root / "SHA256SUMS.txt").read_text().splitlines(), "inconsistent SHA256SUMS")
+    return result
+
+
+def compare(root, pin, builder, stamp, publish):
+    lock = json.loads(Path("toolchain.lock.json").read_bytes())
+    require(GIT_SHA_RE.fullmatch(builder), "invalid repository commit")
+    require(pin["manifest_sha256"] == sha256_file(Path("packages/manifest.json")), "wrong manifest")
+    paths = {arch: root / arch / "revisions.json" for arch in ARCHES}
+    merged = merge_revisions(paths, builder=builder, ffmpeg=pin["ffmpeg_commit"],
+                             digest=lock["image_digest"], manifest_sha256=pin["manifest_sha256"])
+    require(merged["profile"] == "full" and merged["channel"] == pin["channel"], "wrong profile or channel")
+    sources = {}
+    for key, value in pin["packages"].items():
+        sources[key] = value["commit"]
+        sources.update({extra["name"]: extra["commit"] for extra in value["extra_repos"]})
+    require(sources == merged["upstream_commits"], "build differs from resolved inputs")
+    previous = None
+    if publish:
+        check_archives(paths)
+    for arch, path in paths.items():
+        summary = json.loads((path.parent / "summary.json").read_bytes())
+        if publish:
+            require(summary == inspect_build(path.parent, arch, stamp), "handoff changed")
+        require(previous is None or summary["shaders"] == previous, "cross-arch shader mismatch")
+        previous = summary["shaders"]
+        for product in PRODUCTS:
+            info = summary[product]
+            require(info["filename"] == archive_name(product, arch, stamp) and info["size"] > 0, "wrong archive")
+            print(f"{info['sha256']}  {info['filename']}")
+    return merged
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--stamp", required=True)
+    parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--arch", choices=ARCHES)
+    parser.add_argument("--pin", type=Path)
+    parser.add_argument("--builder")
+    args = parser.parse_args()
+    if args.arch:
+        result = inspect_build(args.root, args.arch, args.stamp)
+        out = args.root / "handoff"
+        out.mkdir()
+        (out / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
+        shutil.copy2(args.root / "revisions.json", out)
+        if args.publish:
+            for path in [args.root / "SHA256SUMS.txt", *args.root.glob("*.zip")]:
+                shutil.copy2(path, out)
+    else:
+        merged = compare(args.root, json.loads(args.pin.read_bytes()), args.builder, args.stamp, args.publish)
+        (args.root / "revisions.json").write_text(json.dumps(merged, sort_keys=True, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()

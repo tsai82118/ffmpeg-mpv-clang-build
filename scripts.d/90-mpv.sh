@@ -87,6 +87,8 @@ path.write_text(text[:exec_start] + new_block + text[block_end + 1 :], encoding=
 print(f"[mpv] Injected -Wl,-u,_load_config_used and -lmingwex into mpv.com link_args in {path}")
 PY_MPV_COM_CFG
 
+extras=disabled
+if [[ "$PROFILE" == full ]]; then extras=enabled; fi
 if ! meson setup "$BUILD_DIR" "$SRC_DIR" \
     --cross-file "$MESON_CROSS_FILE" \
     --prefix="$PREFIX" \
@@ -112,13 +114,13 @@ if ! meson setup "$BUILD_DIR" "$SRC_DIR" \
     -Duchardet=disabled \
     -Dsixel=disabled \
     -Dsubrandr=disabled \
-    -Dvapoursynth=disabled \
+    -Dvapoursynth="$extras" \
     -Drubberband=disabled \
     -Ddvdnav=disabled \
     -Dcdda=disabled \
     -Dlibbluray=disabled \
-    -Dlibcurl=disabled \
-    -Dzimg=disabled \
+    -Dlibcurl="$extras" \
+    -Dzimg="$extras" \
     -Dsdl2-audio=disabled \
     -Dsdl2-video=disabled \
     -Dsdl2-gamepad=disabled \
@@ -143,7 +145,7 @@ for bin in mpv.exe mpv.com; do
 done
 
 cat > "$STAGE_MPV/portable_config/mpv.conf" <<'MPV_CONF'
-# Clean default portable configuration (M1 minimal GPLv3 build).
+# Clean default portable configuration (no shaders enabled).
 # Video output defaults to gpu-next; hardware decoding defaults to auto-safe.
 vo=gpu-next
 hwdec=auto-safe

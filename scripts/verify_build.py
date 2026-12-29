@@ -848,7 +848,7 @@ def main() -> int:
                 forbidden_cfg = [
                     "CONFIG_NONFREE", "CONFIG_LIBFDK_AAC",
                     "CONFIG_LIBFDK_XHE_AAC", "CONFIG_LIBMPEGHDEC",
-                    "CONFIG_LIBNPP", "CONFIG_DECKLINK",
+                    "CONFIG_LIBNPP", "CONFIG_DECKLINK", "CONFIG_CUDA_NVCC", "CONFIG_LIBNDI_NEWTEK",
                 ]
                 leaked_cfg = [k for k in forbidden_cfg if cfg.get(k) in {"yes", "1"}]
                 if leaked_cfg:
@@ -873,6 +873,8 @@ def main() -> int:
                     "CONFIG_LIBKVAZAAR", "CONFIG_LIBOPENH264", "CONFIG_LIBLC3", "CONFIG_LIBOPENJPEG",
                     "CONFIG_LIBARIBCAPTION", "CONFIG_LIBARIBB24", "CONFIG_LIBPLACEBO",
                     "CONFIG_LIBZIMG", "CONFIG_LIBSOXR", "CONFIG_LIBJXL", "CONFIG_OPENSSL",
+                    "CONFIG_LIBLCEVC_DEC", "CONFIG_LIBTWOLAME", "CONFIG_LIBSHINE", "CONFIG_LIBSPEEX",
+                    "CONFIG_LIBCODEC2", "CONFIG_LIBILBC", "CONFIG_LIBOPUS", "CONFIG_LIBVORBIS", "CONFIG_LIBMP3LAME",
                     "CONFIG_AVISYNTH", "CONFIG_VAPOURSYNTH", "CONFIG_AMF", "CONFIG_LIBVPL",
                     "CONFIG_FFNVCODEC", "CONFIG_NVENC", "CONFIG_NVDEC", "CONFIG_CUDA_LLVM", "CONFIG_VULKAN",
                 ]
@@ -924,20 +926,26 @@ def main() -> int:
         x264_multilib_ok = None
         if args.mingw_prefix:
             x264_hdr = args.mingw_prefix / "include" / "x264_config.h"
-            if x264_hdr.is_file():
-                htxt = x264_hdr.read_text(encoding="utf-8", errors="replace")
-                m_bd = re.search(r"^\s*#define\s+X264_BIT_DEPTH\s+(\d+)\b", htxt, re.M)
-                if not m_bd or m_bd.group(1) != "0":
-                    found_bd = m_bd.group(1) if m_bd else "missing"
-                    raise RuntimeError(f"Expected #define X264_BIT_DEPTH 0 (8+10-bit) in {x264_hdr}, found {found_bd}")
-                x264_multilib_ok = True
-                print("  [HDR OK]  x264_config.h defines X264_BIT_DEPTH 0 (8+10-bit multilib)")
+            if not x264_hdr.is_file():
+                raise RuntimeError(f"Missing multilib header: {x264_hdr}")
+            htxt = x264_hdr.read_text(encoding="utf-8", errors="replace")
+            m_bd = re.search(r"^\s*#define\s+X264_BIT_DEPTH\s+(\d+)\b", htxt, re.M)
+            if not m_bd or m_bd.group(1) != "0":
+                found_bd = m_bd.group(1) if m_bd else "missing"
+                raise RuntimeError(f"Expected #define X264_BIT_DEPTH 0 (8+10-bit) in {x264_hdr}, found {found_bd}")
+            x264_multilib_ok = True
+            print("  [HDR OK]  x264_config.h defines X264_BIT_DEPTH 0 (8+10-bit multilib)")
 
         if args.license == "gpl" and args.package in ("ffmpeg", "mpv"):
             for req_doc in ("LICENSE.txt", "THIRD_PARTY_LICENSES.md", "revisions.json"):
                 doc_p = stage_dir / req_doc
                 if not doc_p.is_file() or doc_p.stat().st_size == 0:
                     raise RuntimeError(f"Missing required GPLv3 distribution notice/metadata file: {doc_p}")
+            if args.profile == "full":
+                for filename in ("vvenc-LICENSE.txt", "vvdec-LICENSE.txt", "lcevcdec-LICENSE.md", "lcevcdec-COPYING.txt"):
+                    notice = stage_dir / "LICENSES" / "third-party" / filename
+                    if not notice.is_file() or not notice.stat().st_size:
+                        raise RuntimeError(f"Missing mandatory notice {notice}")
             lic_txt = (stage_dir / "LICENSE.txt").read_text(encoding="utf-8", errors="replace")
             first_lines = [ln.strip() for ln in lic_txt.lstrip("\ufeff").splitlines() if ln.strip()][:5]
             has_gpl3 = ("GNU GENERAL PUBLIC LICENSE" in lic_txt) and ("Version 3, 29 June 2007" in lic_txt)

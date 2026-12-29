@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$SCRIPT_DIR/cross-build.sh"
+
+case "$PKG_NAME" in
+    x264)
+        cd "$BUILD_DIR"
+        CC="$TARGET_ARCH-clang" AR="$TARGET_ARCH-ar" RANLIB="$TARGET_ARCH-ranlib" \
+            "$SRC_DIR/configure" --host="$TARGET_ARCH" --cross-prefix="$TARGET_ARCH-" \
+            --prefix="$PREFIX" --enable-static --disable-cli --bit-depth=all --chroma-format=all
+        make -j "$JOBS"
+        make install
+        ;;
+    x265)
+        SRC_DIR="$SRC_DIR/source"
+        # Upstream merges the 8, 10 and 12-bit static archives. Use LLVM ar for bitcode.
+        cross_cmake -DENABLE_MULTILIB=ON -DENABLE_CLI=OFF -DENABLE_SHARED=OFF \
+            -DMULTILIB_ARCHIVER="$(command -v "$TARGET_ARCH-ar")" \
+            -DMULTILIB_CMAKE_ARGS="-DCMAKE_TOOLCHAIN_FILE=$CMAKE_TOOLCHAIN_FILE"
+        ;;
+    svt-av1) cross_cmake -DBUILD_APPS=OFF -DSVT_AV1_LTO=OFF ;;
+    aom) cross_cmake -DENABLE_DOCS=OFF -DENABLE_EXAMPLES=OFF -DENABLE_TESTS=OFF -DENABLE_TOOLS=OFF ;;
+    dav1d) cross_meson -Denable_tools=false -Denable_tests=false -Denable_docs=false ;;
+    rav1e) cross_cargo --no-default-features --features capi,asm,threading ;;
+    vvenc) cross_cmake -DVVENC_LIBRARY_ONLY=ON -DVVENC_WARNINGS_AS_WERROR=OFF ;;
+    vvdec)
+        cross_cmake -DVVDEC_LIBRARY_ONLY=ON -DVVDEC_WARNINGS_AS_WERROR=OFF
+        install -m 644 "$SRC_DIR/ffmpeg-integration/data/patch/v9-libvvdec.patch" "$WORK_DIR/vvdec.patch"
+        ;;
+    oapv)
+        cross_cmake -DOAPV_BUILD_SHARED_LIB=OFF -DOAPV_BUILD_APPS=OFF -DENABLE_TESTS=OFF
+        ;;
+    xeve|xevd)
+        # Their default install target unconditionally pulls in the DLLs and CLI.
+        cross_configure -DSET_PROF=MAIN
+        cmake --build "$BUILD_DIR" -j "$JOBS" --target "$PKG_NAME"
+        install -m 644 "$BUILD_DIR/src_main/lib$PKG_NAME.a" "$PREFIX/lib/"
+        install -m 644 "$SRC_DIR"/inc/*.h "$BUILD_DIR/${PKG_NAME}_exports.h" "$PREFIX/include/"
+        static_pc "$PKG_NAME" "${PKG_REF#v}" "-l$PKG_NAME" "-D${PKG_NAME^^}_STATIC_DEFINE"
+        ;;
+    svt-jpeg-xs)
+        # Cross compiler probes can reject a combined list of ISA options. Keep the
+        # features local to the upstream dispatch objects, including on baseline.
+        for dir in "$SRC_DIR"/Source/Lib/{Encoder,Decoder}/ASM_*; do
+            case "${dir##*/}" in
+                ASM_AVX512) features="-mavx512f -mavx512bw -mavx512cd -mavx512dq -mavx512vl -mpopcnt -mbmi2" ;;
+                ASM_AVX2) features="-mavx2 -mbmi2 -mpopcnt" ;;
+                ASM_SSE4_1) features="-msse4.1" ;;
+                *) continue ;;
+            esac
+            sed -i "1i add_compile_options($features)" "$dir/CMakeLists.txt"
+        done
+        cross_cmake -DBUILD_APPS=OFF -DJPEGXS_LTO=OFF
+        ;;
+    kvazaar)
+        cross_cmake -DBUILD_TESTS=OFF -DBUILD_KVAZAAR_BINARY=OFF
+        echo 'Cflags.private: -DKVZ_STATIC_LIB' >> "$PREFIX/lib/pkgconfig/kvazaar.pc"
+        ;;
+    openh264) cross_meson -Dtests=disabled ;;
+    lcevcdec)
+        cross_cmake "-DCMAKE_C_FLAGS=-include errno.h" "-DCMAKE_CXX_FLAGS=-include errno.h -include cstdlib" -DVN_SDK_EXECUTABLES=OFF -DVN_SDK_SAMPLE_SOURCE=OFF -DVN_STRIP_RELEASE=OFF
+        ;;
+    *) echo "Unexpected package: $PKG_NAME" >&2; exit 2 ;;
+esac

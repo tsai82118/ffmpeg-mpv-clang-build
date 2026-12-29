@@ -151,7 +151,7 @@ class RepoPolicyTests(unittest.TestCase):
     def test_workflows_yaml_and_structure(self) -> None:
         wf_files = sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
         tmpl_files = sorted((REPO_ROOT / ".github" / "ISSUE_TEMPLATE").glob("*.yml"))
-        self.assertEqual({p.name for p in wf_files}, {"m1-build.yml", "toolchain.yml", "toolchain-watch.yml"})
+        self.assertEqual({p.name for p in wf_files}, {"build.yml", "m1-build.yml", "toolchain.yml", "toolchain-watch.yml"})
 
         try:
             import yaml  # type: ignore
@@ -654,7 +654,14 @@ class ComplianceAndResourceTests(unittest.TestCase):
                 sys.executable, str(SCRIPTS_DIR / "verify_build.py"),
                 "--target", str(stage), "--package", "ffmpeg", "--license", "gpl", "--no-report",
             ], capture_output=True, text=True)
-            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Missing mandatory notice", res.stderr)
+            third_party = stage / "LICENSES/third-party"
+            third_party.mkdir(parents=True)
+            for name in ("vvenc-LICENSE.txt", "vvdec-LICENSE.txt", "lcevcdec-LICENSE.md", "lcevcdec-COPYING.txt"):
+                (third_party / name).write_bytes(b"fixture notice")
+            complete = subprocess.run(res.args, capture_output=True, text=True)
+            self.assertEqual(complete.returncode, 0, complete.stderr)
 
             (stage / "evil.dll").write_bytes(b"MZ")
             res_stray = subprocess.run([
@@ -1381,6 +1388,103 @@ class M1BuildEngineTests(unittest.TestCase):
             r4 = subprocess.run([sys.executable, "-c", patcher_src, str(src_old), str(vk_old)], capture_output=True, text=True)
             self.assertEqual(r4.returncode, 0, r4.stderr + r4.stdout)
             self.assertEqual(src_old.read_text(encoding="utf-8"), old_txt)
+
+
+class FullBuildTests(unittest.TestCase):
+    def setUp(self):
+        import argparse
+        import manifest_tool as mt
+        self.mt = mt
+        self.args = argparse.Namespace(manifest=REPO_ROOT / "packages/manifest.json", profile="full",
+                                       license="gpl", channel="stable", repo_root=REPO_ROOT, ffmpeg_ref="", mpv_ref="")
+        self.manifest = json.loads(self.args.manifest.read_bytes())
+
+    def test_full_profiles_and_required_stages(self):
+        for channel in ("stable", "nightly"):
+            pkgs, _, order = self.mt.validate_manifest(self.args.manifest, profile="full", license_mode="gpl",
+                                                       channel=channel, repo_root=REPO_ROOT)
+            self.assertEqual(order[-2:], ["ffmpeg", "mpv"])
+            self.assertEqual(len(self.manifest["profiles"]["minimal"]), 17)
+            self.assertLess(set(self.manifest["profiles"]["minimal"]), set(order))
+            self.assertEqual(set(order), set(self.manifest["packages"]))
+            self.assertTrue({"x264", "x265", "rav1e", "vmaf", "vvenc", "vvdec", "lcevcdec", "liblc3",
+                             "libvpl", "librsvg", "lilv", "cairo", "whisper", "opencolorio", "opencl-icd",
+                             "chromaprint", "libcdio-paranoia", "libflite", "liblensfun", "librist",
+                             "libzmq", "librabbitmq", "libcaca", "libqrencode", "libquirc", "libvidstab",
+                             "frei0r", "ladspa", "curl", "gmp"}.issubset(pkgs["ffmpeg"]["depends"]))
+            self.assertEqual(pkgs["ffmpeg"]["ref"], self.manifest["channels"][channel]["ffmpeg"]["ref"])
+            self.assertEqual(pkgs["mpv"]["ref"], self.manifest["channels"][channel]["mpv"]["ref"])
+            self.assertFalse(any(p["nonfree_only"] for p in pkgs.values()))
+        script = (REPO_ROOT / "scripts.d/80-ffmpeg.sh").read_text()
+        for feature in ("gmp libcurl frei0r ladspa opencl libvidstab libqrencode libquirc chromaprint "
+                        "librist libzmq librabbitmq libcaca libcdio libflite lv2 cairo liblensfun librsvg "
+                        "libopencolorio whisper libvmaf libvvdec liblcevc-dec libx264 libx265 librav1e").split():
+            self.assertIn(f"--enable-{feature}", script)
+        self.assertIn("--bit-depth=all", (REPO_ROOT / "scripts.d/55-video.sh").read_text())
+        self.assertIn("-DENABLE_MULTILIB=ON", (REPO_ROOT / "scripts.d/55-video.sh").read_text())
+
+    def test_pinned_input_bound_to_profile_license_and_sources(self):
+        with tempfile.TemporaryDirectory() as td:
+            a = self.args
+            a.out = Path(td) / "pin.json"
+            a.github_output = None
+            with mock.patch.object(self.mt, "resolve_remote_commit",
+                                   side_effect=lambda url, ref: ref if self.mt.GIT_SHA_RE.fullmatch(ref) else "a"*40), \
+                 mock.patch("builtins.print"):
+                self.mt.cmd_resolve_commits(a)
+            data = json.loads(a.out.read_bytes())
+            self.mt.validate_pins(data, a)
+            for path, replacement in (
+                (["license"], "nonfree"), (["profile"], "minimal"), (["channel"], "nightly"),
+                (["packages", "vvdec", "extra_repos", 0, "commit"], "b"*40),
+                (["packages", "lame", "commit"], "c"*64), (["ffmpeg_commit"], "e"*40),
+                (["packages", "mpv", "stage"], "scripts.d/05-zlib.sh"),
+                (["packages", "x264", "nonfree_only"], True), (["order"], data["order"][:-1]),
+            ):
+                damaged = json.loads(a.out.read_bytes())
+                node = damaged
+                for item in path[:-1]:
+                    node = node[item]
+                node[path[-1]] = replacement
+                with self.subTest(path=path), self.assertRaises(self.mt.ManifestError):
+                    self.mt.validate_pins(damaged, a)
+
+    def test_nonfree_aliases_and_notice_retention(self):
+        import bundle_licenses
+        for name in ("libfdk_aac", "fdk-aac", "libfdk_xhe_aac", "libmpeghdec", "libnpp",
+                     "cuda-nvcc", "decklink", "libndi_newtek"):
+            with self.assertRaises(self.mt.ManifestError):
+                self.mt.check_license_policy(name, "MIT", nonfree_only=False, license_mode="gpl")
+        with tempfile.TemporaryDirectory() as td:
+            src, dest = Path(td) / "source", Path(td) / "dest"
+            for rel in ("vvenc/LICENSE.txt", "vvdec/LICENSE.txt", "lcevcdec/COPYING", "lcevcdec/LICENSE.md"):
+                (src / rel).parent.mkdir(parents=True, exist_ok=True)
+                (src / rel).write_bytes(b"retain\r\nverbatim")
+            copied = bundle_licenses.copy_third_party_notices(src, dest)
+            self.assertEqual(len(copied), 4)
+            for name in copied:
+                self.assertEqual((dest / "LICENSES/third-party" / name).read_bytes(), b"retain\r\nverbatim")
+
+    def test_prune_requires_nonempty_replacement_on_matching_ref(self):
+        import cache_policy
+        def row(i, arch, run, size=1, ref="refs/heads/ci"):
+            return dict(id=i, key=f"full-stable-{arch}-{'a'*64}-{run}-1", size_in_bytes=size, ref=ref)
+        rows = [row(1, "x86-64", 1), row(2, "x86-64-v3", 1), row(3, "x86-64", 2),
+                row(4, "x86-64-v3", 2, 0), row(5, "x86-64", 1, ref="refs/heads/main"), row(6, "x86-64", 3)]
+        self.assertEqual(cache_policy.stale_ids(rows, "refs/heads/ci", 2, 1), [1])
+
+    def test_full_workflow_publish_and_smoke_gates(self):
+        wf = (REPO_ROOT / ".github/workflows/build.yml").read_text()
+        for phrase in ("--profile full", "actions/artifacts/", "always()", "inputs.publish",
+                       "github.ref == 'refs/heads/main'", "retention-days: 1", "full_build.py"):
+            self.assertIn(phrase, wf)
+        engine = (SCRIPTS_DIR / "build-engine.sh").read_text()
+        for flag in ("--mingw-prefix", "--expect-wave3", "--expect-curated-shaders",
+                     "--mode Official --skip-input-plus", "--src-dir"):
+            self.assertIn(flag, engine)
+        self.assertNotIn("--allow-no-", engine)
+        self.assertIn("--require-smoke", (SCRIPTS_DIR / "ci-full.sh").read_text())
+        self.assertLess(engine.index('cp "$notice"'), engine.index('rm -rf "$pkg_build" "$pkg_src"'))
 
 
 if __name__ == "__main__":

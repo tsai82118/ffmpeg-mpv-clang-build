@@ -48,7 +48,7 @@ Usage:
 Options:
   --arch <x86-64|x86-64-v3>     Target CPU architecture                [x86-64-v3]
   --license <gpl|nonfree>       License isolation tier                 [gpl]
-  --profile <minimal>           Manifest package profile               [minimal]
+  --profile <minimal|full>           Manifest package profile               [minimal]
   --channel <nightly|stable>    Dual-track release channel             [nightly]
   --manifest <file>             Declarative package manifest path      [packages/manifest.json]
   --pinned-manifest <file>      Pre-resolved pinned JSON manifest      [auto-resolve]
@@ -107,6 +107,11 @@ case "$LICENSE" in
     gpl|nonfree) ;;
     *) echo "ERROR: Invalid --license '$LICENSE'" >&2; exit 2 ;;
 esac
+case "$PROFILE" in
+    minimal) ;;
+    full) [[ "$LICENSE" == gpl ]] || { echo "The full dependency set is GPL-only" >&2; exit 2; } ;;
+    *) echo "Invalid --profile: $PROFILE" >&2; exit 2 ;;
+esac
 case "$CHANNEL" in
     nightly|stable) ;;
     *) echo "ERROR: Invalid --channel '$CHANNEL'" >&2; exit 2 ;;
@@ -149,7 +154,7 @@ fix_host_ownership() {
     if [[ ! "$target_uid" =~ ^[0-9]+$ || ! "$target_gid" =~ ^[0-9]+$ || "$target_uid:$target_gid" == "0:0" ]]; then
         return 0
     fi
-    for dir in "$OUT_DIR" "$CCACHE_DIR"; do
+    for dir in "$OUT_DIR" "$CCACHE_DIR" "${SCCACHE_DIR:-}" "${CARGO_HOME:-}"; do
         [[ -n "$dir" && -d "$dir" ]] || continue
         chown -R "${target_uid}:${target_gid}" "$dir" || true
         chmod -R u+rwX,go+rX,go-w "$dir" || true
@@ -276,7 +281,14 @@ if [[ -z "$LTO_JOBS" ]]; then
 fi
 export CCACHE_DIR
 export CCACHE_BASEDIR="$WORK_DIR"
-export CCACHE_MAXSIZE="${AUTO_CCACHE_MAXSIZE:-4G}"
+export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-${AUTO_CCACHE_MAXSIZE:-4G}}"
+if [[ "$PROFILE" == full ]]; then
+    export TOOLCHAIN_DIR
+    export CARGO_HOME="${CARGO_HOME:-$WORK_DIR/cargo}"
+    export SCCACHE_DIR="${SCCACHE_DIR:-$WORK_DIR/sccache}"
+    export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-160M}"
+    mkdir -p "$SCCACHE_DIR" "$CARGO_HOME"
+fi
 export CCACHE_COMPRESS="1"
 export CCACHE_COMPILERCHECK="content"
 if command -v ccache >/dev/null 2>&1; then
@@ -295,7 +307,12 @@ THINLTO_CACHE_DIR="$WORK_DIR/thinlto-${GCC_ARCH}"
 STAGE_FFMPEG="$WORK_DIR/stage-ffmpeg"
 STAGE_MPV="$WORK_DIR/stage-mpv"
 
-rm -rf "$BIN_DIR" "$STAGE_FFMPEG" "$STAGE_MPV"
+NOTICE_DIR="$WORK_DIR/third-party-notices"
+if [[ -d "$PREFIX" && -n "$(ls -A "$PREFIX")" ]]; then
+    echo "Refusing to mix dependencies in a nonempty prefix. Use a fresh --work-dir." >&2
+    exit 1
+fi
+rm -rf "$BIN_DIR" "$STAGE_FFMPEG" "$STAGE_MPV" "$NOTICE_DIR"
 mkdir -p "$BIN_DIR" "$PREFIX/bin" "$PREFIX/include" "$PREFIX/lib/pkgconfig" "$PREFIX/share/pkgconfig" \
     "$SRC_ROOT" "$BUILD_ROOT" "$THINLTO_CACHE_DIR" "$STAGE_FFMPEG" "$STAGE_MPV"
 
@@ -544,10 +561,13 @@ PY_PC_VERIFY
 }
 
 # Build every declarative stage in DAG order.
-mapfile -t STAGE_LINES < <(python3 -B "$SCRIPT_DIR/manifest_tool.py" list-stages --pinned "$PINNED_MANIFEST")
+python3 -B "$SCRIPT_DIR/manifest_tool.py" list-stages --pinned "$PINNED_MANIFEST" \
+    --manifest "$MANIFEST_PATH" --repo-root "$REPO_ROOT" --profile "$PROFILE" \
+    --channel "$CHANNEL" --license "$LICENSE" --ffmpeg-ref "$FFMPEG_REF" --mpv-ref "$MPV_REF" \
+    > "$WORK_DIR/stages.tsv"
+mapfile -t STAGE_LINES < "$WORK_DIR/stages.tsv"
 for line in "${STAGE_LINES[@]}"; do
-    pkg="${line%%$'\t'*}"
-    stage_rel="${line#*$'\t'}"
+    IFS=$'\t' read -r pkg stage_rel pkg_ref <<< "$line"
     stage_path="$REPO_ROOT/$stage_rel"
     pkg_src="$SRC_ROOT/$pkg"
     pkg_build="$BUILD_ROOT/$pkg"
@@ -572,11 +592,19 @@ for line in "${STAGE_LINES[@]}"; do
     (
         export SRC_DIR="$pkg_src"
         export BUILD_DIR="$pkg_build"
-        export PKG_NAME="$pkg"
+        export PKG_NAME="$pkg" PKG_REF="$pkg_ref"
         bash "$stage_path"
     )
     unset CI_LINK_METRICS CI_LINK_PHASE CI_LINK_TRACE
     sanitize_and_verify_pkgconfig "$pkg"
+    if [[ "$PROFILE" == full ]]; then
+        mkdir -p "$NOTICE_DIR/$pkg"
+        for notice in "$pkg_src"/{LICENSE*,COPYING*,NOTICE*,PATENTS*}; do
+            if [[ -s "$notice" && -f "$notice" && ! -L "$notice" ]]; then
+                cp "$notice" "$NOTICE_DIR/$pkg/"
+            fi
+        done
+    fi
     engine_phase_end
     rm -rf "$pkg_build" "$pkg_src"
 done
@@ -600,6 +628,7 @@ else
     REPO_LICENSE_FILE="$REPO_ROOT/LICENSE"
 fi
 python3 -B "$SCRIPT_DIR/bundle_licenses.py" \
+    --src-dir "$NOTICE_DIR" \
     --repo-license "$REPO_LICENSE_FILE" \
     --revisions "$REVISIONS_JSON" \
     --out-dir "$STAGE_FFMPEG" \
@@ -608,6 +637,7 @@ python3 -B "$SCRIPT_DIR/bundle_licenses.py" \
     --repo-url "$REPO_URL" \
     --repo-sha "$REPO_SHA"
 python3 -B "$SCRIPT_DIR/bundle_licenses.py" \
+    --src-dir "$NOTICE_DIR" \
     --repo-license "$REPO_LICENSE_FILE" \
     --revisions "$REVISIONS_JSON" \
     --out-dir "$STAGE_MPV" \
@@ -618,6 +648,15 @@ python3 -B "$SCRIPT_DIR/bundle_licenses.py" \
 
 # Verify staged binaries (PE32+, GUARD_CF, zero stray DLLs, GPLv3 license, Wine64 smoke).
 VERIFY_SMOKE_ARGS=()
+VERIFY_PROFILE_ARGS=()
+if [[ "$PROFILE" == full ]]; then
+    VERIFY_PROFILE_ARGS+=(--mingw-prefix "$PREFIX" --expect-wave3 --expect-curated-shaders)
+    python3 -B "$SCRIPT_DIR/sync_mpv_shaders.py" --mpv-dir "$STAGE_MPV" \
+        --mode Official --skip-input-plus --export-licenses-dir "$STAGE_MPV/LICENSES/shaders"
+    cp "$SCRIPT_DIR/Sync-MpvShaders.ps1" "$STAGE_MPV/"
+    cp "$REPO_ROOT/packages/README-MPV-SHADERS.txt" "$STAGE_MPV/"
+    sccache --show-stats
+fi
 if [[ "$SKIP_SMOKE" -eq 0 ]]; then
     VERIFY_SMOKE_ARGS+=(--smoke)
 fi
@@ -631,6 +670,7 @@ python3 -B "$SCRIPT_DIR/verify_build.py" \
     --package ffmpeg \
     --license "$LICENSE" \
     --profile "$PROFILE" \
+    "${VERIFY_PROFILE_ARGS[@]}" \
     --config-mak "$WORK_DIR/ffmpeg-config.mak" \
     --gcc-arch "clang-${GCC_ARCH}" \
     --ffmpeg-ref "$RESOLVED_FFMPEG_REF" \
@@ -644,6 +684,7 @@ python3 -B "$SCRIPT_DIR/verify_build.py" \
     --package mpv \
     --license "$LICENSE" \
     --profile "$PROFILE" \
+    "${VERIFY_PROFILE_ARGS[@]}" \
     --gcc-arch "clang-${GCC_ARCH}" \
     --ffmpeg-ref "$RESOLVED_FFMPEG_REF" \
     --ffmpeg-commit "$RESOLVED_FFMPEG_COMMIT" \
@@ -681,6 +722,7 @@ python3 -B "$SCRIPT_DIR/verify_build.py" \
     --package ffmpeg \
     --license "$LICENSE" \
     --profile "$PROFILE" \
+    "${VERIFY_PROFILE_ARGS[@]}" \
     --verify-existing-sums \
     --no-report
 python3 -B "$SCRIPT_DIR/verify_build.py" \
@@ -688,6 +730,7 @@ python3 -B "$SCRIPT_DIR/verify_build.py" \
     --package mpv \
     --license "$LICENSE" \
     --profile "$PROFILE" \
+    "${VERIFY_PROFILE_ARGS[@]}" \
     --verify-existing-sums \
     --no-report
 
@@ -696,4 +739,4 @@ if [[ -n "$CCACHE_BIN" ]]; then
     CCACHE_DIR="$CCACHE_DIR" "$CCACHE_BIN" --show-stats || true
 fi
 emit_engine_phase_summary
-log "M1 build complete: $FFMPEG_ZIP and $MPV_ZIP"
+log "$PROFILE build complete: $FFMPEG_ZIP and $MPV_ZIP"
