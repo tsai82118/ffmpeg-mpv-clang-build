@@ -498,7 +498,13 @@ def _extract_tarball_safe(archive_path: Path, dest: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="manifest_tar_") as tmp_dir:
         stage = Path(tmp_dir)
         with tarfile.open(archive_path, "r:*") as tf:
-            members = tf.getmembers()
+            # The LADSPA SDK has a redundant documentation alias for the
+            # regular header. Never materialize it or relax link validation.
+            members = [
+                m for m in tf.getmembers()
+                if not (m.issym() and re.fullmatch(r"ladspa_sdk_[0-9.]+/doc/ladspa[.]h[.]txt", m.name)
+                        and m.linkname == "../src/ladspa.h")
+            ]
             for member in members:
                 _validate_tar_member(member)
             for member in members:

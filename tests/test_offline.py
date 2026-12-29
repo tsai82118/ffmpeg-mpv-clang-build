@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -1428,6 +1430,34 @@ class M1BuildEngineTests(unittest.TestCase):
             self.assertEqual(src_old.read_text(encoding="utf-8"), old_txt)
 
 
+class ArchiveTests(unittest.TestCase):
+    def test_ladspa_real_header_and_notice_without_doc_symlink(self):
+        import manifest_tool as mt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "sdk.tgz"
+            dest = Path(tmp) / "extracted"
+            for target in ("../src/ladspa.h", "../../outside", "/absolute"):
+                with self.subTest(target=target), tarfile.open(archive, "w:gz") as tf:
+                    for rel in ("src/ladspa.h", "doc/COPYING"):
+                        item = tarfile.TarInfo("ladspa_sdk_1.17/" + rel)
+                        item.size = 3
+                        tf.addfile(item, io.BytesIO(b"sdk"))
+                    link = tarfile.TarInfo("ladspa_sdk_1.17/doc/ladspa.h.txt")
+                    link.type = tarfile.SYMTYPE
+                    link.linkname = target
+                    tf.addfile(link)
+                if target == "../src/ladspa.h":
+                    mt._extract_tarball_safe(archive, dest)
+                    self.assertEqual((dest / "src/ladspa.h").read_bytes(), b"sdk")
+                    self.assertEqual((dest / "doc/COPYING").read_bytes(), b"sdk")
+                    self.assertFalse((dest / "doc/ladspa.h.txt").is_symlink())
+                    self.assertFalse((dest / "doc/ladspa.h.txt").exists())
+                else:
+                    with self.assertRaisesRegex(mt.ManifestError, "Unsafe tar link"):
+                        mt._extract_tarball_safe(archive, dest)
+
+
 class FullBuildTests(unittest.TestCase):
     def setUp(self):
         import argparse
@@ -1469,10 +1499,19 @@ class FullBuildTests(unittest.TestCase):
             self.assertLess(video.index(flag), video.index("make -j"))
         self.assertNotIn("-fno-lto", video)
         avs = (REPO_ROOT / "scripts.d/64-accelerators.sh").read_text().split("    vapoursynth)")[0]
-        self.assertIn('tag="refs/tags/$PKG_REF"', avs)
-        self.assertIn('fetch --no-tags --depth=1 origin "$tag:$tag"', avs)
-        self.assertLess(avs.index('rev-parse "$tag^{commit}"'), avs.index("cross_cmake"))
-        self.assertIn("rev-parse HEAD", avs)
+        x265 = (REPO_ROOT / "scripts.d/55-video.sh").read_text().split("    x265)")[1].split("    svt-av1)")[0]
+        for stage in (avs, x265):
+            self.assertLess(stage.index("fetch_pinned_tag"), stage.index("cross_cmake"))
+        self.assertIn('--exists x265', x265)
+        helper = (SCRIPTS_DIR / "cross-build.sh").read_text().split("cross_configure()")[0]
+        self.assertIn('tag="refs/tags/$PKG_REF"', helper)
+        self.assertIn('fetch --no-tags --depth=1 origin "$tag:$tag"', helper)
+        self.assertIn('rev-parse "$tag^{commit}"', helper)
+        self.assertIn("rev-parse HEAD", helper)
+        self.assertIn("return 1", helper)
+        engine = (SCRIPTS_DIR / "build-engine.sh").read_text()
+        self.assertIn("TARGET_OPTS+=(-fprofile-generate)", engine)
+        self.assertIn('!= *" -c "*', engine)
 
     def test_pinned_input_bound_to_profile_license_and_sources(self):
         with tempfile.TemporaryDirectory() as td:
@@ -1508,11 +1547,12 @@ class FullBuildTests(unittest.TestCase):
                 self.mt.check_license_policy(name, "MIT", nonfree_only=False, license_mode="gpl")
         with tempfile.TemporaryDirectory() as td:
             src, dest = Path(td) / "source", Path(td) / "dest"
-            for rel in ("vvenc/LICENSE.txt", "vvdec/LICENSE.txt", "lcevcdec/COPYING", "lcevcdec/LICENSE.md"):
+            for rel in ("vvenc/LICENSE.txt", "vvdec/LICENSE.txt", "lcevcdec/COPYING", "lcevcdec/LICENSE.md",
+                        "libunibreak/LICENCE", "luajit/COPYRIGHT", "other/License.md"):
                 (src / rel).parent.mkdir(parents=True, exist_ok=True)
                 (src / rel).write_bytes(b"retain\r\nverbatim")
             copied = bundle_licenses.copy_third_party_notices(src, dest)
-            self.assertEqual(len(copied), 4)
+            self.assertEqual(len(copied), 7)
             for name in copied:
                 self.assertEqual((dest / "LICENSES/third-party" / name).read_bytes(), b"retain\r\nverbatim")
 

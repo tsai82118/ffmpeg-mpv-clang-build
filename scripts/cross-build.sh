@@ -1,5 +1,16 @@
 #!/usr/bin/env bash
 # Sourced only inside a single target stage. Keep native generators on the host.
+# Give version generators a single verified name in the shallow checkout.
+fetch_pinned_tag() {
+    local tag="refs/tags/$PKG_REF"
+    git -C "$SRC_DIR" check-ref-format "$tag"
+    git -C "$SRC_DIR" fetch --no-tags --depth=1 origin "$tag:$tag"
+    if [[ "$(git -C "$SRC_DIR" rev-parse "$tag^{commit}")" != "$(git -C "$SRC_DIR" rev-parse HEAD)" ]]; then
+        echo "$PKG_NAME tag differs from pinned commit" >&2
+        return 1
+    fi
+}
+
 cross_configure() {
     cmake -G Ninja -S "$SRC_DIR" -B "$BUILD_DIR" \
         -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN_FILE" \

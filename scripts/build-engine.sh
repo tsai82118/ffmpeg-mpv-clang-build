@@ -467,7 +467,12 @@ else
     fi
 fi
 TARGET_OPTS=()
-if [[ "\${CONF:-0}" != 1 ]]; then
+if [[ "\${CONF:-0}" == 1 ]]; then
+    # Link probes against instrumented static archives need the profile runtime.
+    if [[ "\${CI_PGO_CLANG_FLAGS:-}" == -fprofile-generate && " \$* " != *" -c "* ]]; then
+        TARGET_OPTS+=(-fprofile-generate)
+    fi
+else
     # Some configure probes read object bytes directly, notably x264 endianness.
     if [[ "\${FULL_LTO_PROMOTE:-0}" == 1 && "\${LTO:-1}" != 0 && " \$* " != *" -fno-lto "* ]]; then
         TARGET_OPTS+=(-flto=full)
@@ -665,11 +670,13 @@ for line in "${STAGE_LINES[@]}"; do
     sanitize_and_verify_pkgconfig "$pkg"
     if [[ "$PROFILE" == full ]]; then
         mkdir -p "$NOTICE_DIR/$pkg"
-        for notice in "$pkg_src"/{LICENSE*,COPYING*,NOTICE*,PATENTS*}; do
+        shopt -s nocaseglob
+        for notice in "$pkg_src"/{LICENSE*,LICENCE*,COPYING*,COPYRIGHT*,NOTICE*,PATENTS*}; do
             if [[ -s "$notice" && -f "$notice" && ! -L "$notice" ]]; then
                 cp "$notice" "$NOTICE_DIR/$pkg/"
             fi
         done
+        shopt -u nocaseglob
     fi
     engine_phase_end
     rm -rf "$pkg_build" "$pkg_src"

@@ -61,7 +61,8 @@ def copy_third_party_notices(src_dir: Path | None, out_dir: Path) -> list[str]:
                 break
     # Include the remaining upstream terms without decoding or rewriting them.
     for cand in sorted(src_dir.glob("*/*")):
-        if cand.is_file() and not cand.is_symlink() and cand.name.startswith(("LICENSE", "COPYING", "NOTICE", "PATENTS")):
+        if (cand.is_file() and not cand.is_symlink()
+                and cand.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "PATENTS"))):
             if any(cand.parent.name in names and cand.name == rel for names, rel, _ in targets):
                 continue
             name = f"{cand.parent.name}-{cand.name}"

@@ -21,11 +21,14 @@ case "$PKG_NAME" in
         make install
         ;;
     x265)
+        # Without a tag CMake attempts a separate fetch and may omit x265.pc.
+        fetch_pinned_tag
         SRC_DIR="$SRC_DIR/source"
         # Upstream merges the 8, 10 and 12-bit static archives. Use LLVM ar for bitcode.
         cross_cmake -DENABLE_MULTILIB=ON -DENABLE_CLI=OFF -DENABLE_SHARED=OFF \
             -DMULTILIB_ARCHIVER="$(command -v "$TARGET_ARCH-ar")" \
             -DMULTILIB_CMAKE_ARGS="-DCMAKE_TOOLCHAIN_FILE=$CMAKE_TOOLCHAIN_FILE"
+        "$TARGET_ARCH-pkg-config" --exists x265
         ;;
     svt-av1) cross_cmake -DBUILD_APPS=OFF -DSVT_AV1_LTO=OFF ;;
     aom) cross_cmake -DENABLE_DOCS=OFF -DENABLE_EXAMPLES=OFF -DENABLE_TESTS=OFF -DENABLE_TOOLS=OFF ;;

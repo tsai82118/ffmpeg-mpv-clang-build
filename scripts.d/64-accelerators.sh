@@ -4,15 +4,8 @@ source "$SCRIPT_DIR/cross-build.sh"
 
 case "$PKG_NAME" in
     avisynth)
-        # VersionGen calls git describe even for HEADERS_ONLY. The pinned
-        # shallow checkout has no names. Fetch just its tag, never a new HEAD.
-        tag="refs/tags/$PKG_REF"
-        git -C "$SRC_DIR" check-ref-format "$tag"
-        git -C "$SRC_DIR" fetch --no-tags --depth=1 origin "$tag:$tag"
-        if [[ "$(git -C "$SRC_DIR" rev-parse "$tag^{commit}")" != "$(git -C "$SRC_DIR" rev-parse HEAD)" ]]; then
-            echo "AviSynth tag differs from pinned commit" >&2
-            exit 1
-        fi
+        # VersionGen calls git describe even for HEADERS_ONLY.
+        fetch_pinned_tag
         cross_cmake -DHEADERS_ONLY=ON
         ;;
     vapoursynth)
