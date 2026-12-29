@@ -4,10 +4,19 @@ source "$SCRIPT_DIR/cross-build.sh"
 
 case "$PKG_NAME" in
     x264)
+        # MinGW FFmpeg uses 16-byte stack alignment. Match both the C bitcode
+        # and NASM assumptions, including x264's optional wider stack probes.
+        sed -i -e 's/-mpreferred-stack-boundary=6/-mpreferred-stack-boundary=4/g' \
+            -e 's/-mstack-alignment=64/-mstack-alignment=16/g' \
+            -e 's/^\([[:space:]]*stack_alignment=\)64$/\116/' "$SRC_DIR/configure"
         cd "$BUILD_DIR"
-        CC="$TARGET_ARCH-clang" AR="$TARGET_ARCH-ar" RANLIB="$TARGET_ARCH-ranlib" \
+        # PREALLOC_END writes several typed pointers via uint8_t **.
+        # Pointer TBAA can otherwise leave the original offsets in those fields.
+        CFLAGS=-fno-strict-aliasing CC="$TARGET_ARCH-clang" AR="$TARGET_ARCH-ar" RANLIB="$TARGET_ARCH-ranlib" \
             "$SRC_DIR/configure" --host="$TARGET_ARCH" --cross-prefix="$TARGET_ARCH-" \
             --prefix="$PREFIX" --enable-static --disable-cli --bit-depth=all --chroma-format=all
+        grep -Eq '^#define STACK_ALIGNMENT 16$' config.h
+        grep -Eq '(^|[[:space:]])-DSTACK_ALIGNMENT=16([[:space:]]|$)' config.mak
         make -j "$JOBS"
         make install
         ;;

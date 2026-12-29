@@ -62,6 +62,8 @@ def link(target: str, lock_path: str, argv: list[str]) -> int:
         rc = run(argv)
         elapsed = time.monotonic() - started
         usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        record("link_meas", target, metrics._extract_link_target(argv), f"{elapsed:.6f}",
+               f"{usage.ru_utime + usage.ru_stime:.6f}", usage.ru_maxrss, rc)
         record(
             "link",
             target,
@@ -181,7 +183,7 @@ def build(target: str, argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    package = os.environ["CI_THINLTO_TARGET"]
+    package = os.environ.get("CI_THINLTO_TARGET", os.environ.get("PKG_NAME", ""))
     if sys.argv[1] == "link":
         sys.exit(link(package, sys.argv[2], sys.argv[3:]))
     sys.exit(build(package, sys.argv[2:]))

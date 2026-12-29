@@ -68,6 +68,7 @@ def compare(root, pin, builder, stamp, publish):
     merged = merge_revisions(paths, builder=builder, ffmpeg=pin["ffmpeg_commit"],
                              digest=lock["image_digest"], manifest_sha256=pin["manifest_sha256"])
     require(merged["profile"] == "full" and merged["channel"] == pin["channel"], "wrong profile or channel")
+    require(merged.get("license") == pin["license"] == "gpl", "wrong license")
     sources = {}
     for key, value in pin["packages"].items():
         sources[key] = value["commit"]

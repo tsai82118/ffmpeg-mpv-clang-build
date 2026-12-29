@@ -28,6 +28,12 @@ OUT_DIR="/out"
 STAMP="$(date -u +%Y%m%d-%H%M)"
 JOBS=""
 LTO_JOBS=""
+FULL_LTO_TIER=off
+DYNAMIC_LINK=0
+PGO_TRAIN=0
+PGO_DIR=""
+PGO_FLAG=""
+OPT_PROFILE=default
 TOOLCHAIN_DIGEST=""
 REPO_URL="https://github.com/tsai82118/ffmpeg-mpv-clang-build"
 REPO_SHA="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
@@ -61,6 +67,9 @@ Options:
   --stamp <STAMP>               Archive timestamp suffix               [YYYYMMDD-HHMM]
   --jobs <N>                    Override parallel compile jobs         [auto]
   --lto-jobs <N>                Override ThinLTO backend jobs          [auto]
+  --full-lto-tier <auto|off|0|1|2|3>   Selective Full LTO       [off]
+  --pgo-train                   Train GPLv3 synthetic workloads only
+  --pgo-dir <dir>               Revalidate and use a dual-arch PGO release
   --toolchain-digest <digest>   Immutable GHCR image digest            [required for release]
   --repo-url <url>              Builder repository URL
   --repo-sha <sha>              Builder commit SHA (40 or 64 hex)
@@ -88,6 +97,9 @@ while [[ $# -gt 0 ]]; do
         --stamp) STAMP="$2"; shift 2 ;;
         --jobs) JOBS="$2"; shift 2 ;;
         --lto-jobs) LTO_JOBS="$2"; shift 2 ;;
+        --full-lto-tier) FULL_LTO_TIER="$2"; shift 2 ;;
+        --pgo-train) PGO_TRAIN=1; shift ;;
+        --pgo-dir) PGO_DIR="$2"; shift 2 ;;
         --toolchain-digest) TOOLCHAIN_DIGEST="$2"; shift 2 ;;
         --repo-url) REPO_URL="$2"; shift 2 ;;
         --repo-sha) REPO_SHA="$2"; shift 2 ;;
@@ -112,6 +124,18 @@ case "$PROFILE" in
     full) [[ "$LICENSE" == gpl ]] || { echo "The full dependency set is GPL-only" >&2; exit 2; } ;;
     *) echo "Invalid --profile: $PROFILE" >&2; exit 2 ;;
 esac
+case "$FULL_LTO_TIER" in
+    auto|off|0|1|2|3) ;;
+    *) echo "Invalid Full LTO tier" >&2; exit 2 ;;
+esac
+if [[ "$PGO_TRAIN" == 1 || -n "$PGO_DIR" ]]; then
+    if [[ "$PROFILE" != full || "$LICENSE" != gpl || -z "$TOOLCHAIN_DIGEST" ||
+          ( "$PGO_TRAIN" == 1 && -n "$PGO_DIR" ) || "$SKIP_SMOKE" == 1 ]]; then
+        echo "PGO requires full GPL, a locked digest, smoke tests and one PGO mode" >&2
+        exit 2
+    fi
+    REQUIRE_SMOKE=1
+fi
 case "$CHANNEL" in
     nightly|stable) ;;
     *) echo "ERROR: Invalid --channel '$CHANNEL'" >&2; exit 2 ;;
@@ -268,7 +292,7 @@ mkdir -p "$WORK_DIR" "$OUT_DIR" "$CCACHE_DIR"
 ENGINE_PHASE_LOG="$(mktemp "$WORK_DIR/.ci-phases.XXXXXXXX")" || ENGINE_PHASE_LOG=""
 
 # Auto-detect runner resources when parallelism flags are not explicitly set.
-AUTO_SHELL="$(python3 -B "$SCRIPT_DIR/detect_vm_resources.py" --shell --work-dir "$WORK_DIR" --license "$LICENSE")"
+AUTO_SHELL="$(python3 -B "$SCRIPT_DIR/detect_vm_resources.py" --shell --work-dir "$WORK_DIR" --license "$LICENSE" --full-lto-tier "$FULL_LTO_TIER")"
 eval "$AUTO_SHELL"
 if [[ -z "$JOBS" ]]; then
     JOBS="$AUTO_EFF_CPUS"
@@ -277,7 +301,8 @@ if [[ -z "$JOBS" ]]; then
     fi
 fi
 if [[ -z "$LTO_JOBS" ]]; then
-    LTO_JOBS="${AUTO_TERMINAL_THINLTO_JOBS:-$AUTO_THINLTO_JOBS}"
+    LTO_JOBS="$AUTO_THINLTO_JOBS"
+    DYNAMIC_LINK=1
 fi
 export CCACHE_DIR
 export CCACHE_BASEDIR="$WORK_DIR"
@@ -384,6 +409,9 @@ if [[ "\${CONF:-0}" == "1" ]]; then
     SKIP_OPT="-O0 --lto-O0 --lto-CGO0 --no-gc-sections --no-guard-cf --build-id=none"
 else
     FLAGS="\$FLAGS -O3 --lto-O3 --lto-CGO3 -s -Xlink=-release --no-guard-longjmp --guard-cf"
+    if [[ "$AUTO_FULL_LTO_PARTITIONS" == 1 ]]; then
+        FLAGS="\$FLAGS -Xlink=-opt:lldltopartitions=1"
+    fi
     if [[ "\${LTO:-1}" != "0" ]]; then
         LTO_OPT="--thinlto-jobs=${LTO_JOBS}"
     fi
@@ -392,6 +420,9 @@ else
     fi
 fi
 if [[ "\${CONF:-0}" != "1" && -n "\${CI_LINK_TRACE:-}" && -f "\${CI_LINK_METRICS:-}" ]]; then
+    if [[ -n "\${CI_THINLTO_TARGET:-}" && -n "\${CI_LLD_LOCK_FILE:-}" ]]; then
+        exec python3 -B "$SCRIPT_DIR/terminal_build.py" link "\$CI_LLD_LOCK_FILE" "\$PROG" "\$@" \$FLAGS \$LTO_OPT \$LLD_GC \$SKIP_OPT
+    fi
     exec python3 -B "\$CI_LINK_METRICS" measure-link "\${CI_LINK_PHASE:-cross}" "\$CI_LINK_TRACE" -- "\$PROG" "\$@" \$FLAGS \$LTO_OPT \$LLD_GC \$SKIP_OPT
 fi
 exec "\$PROG" "\$@" \$FLAGS \$LTO_OPT \$LLD_GC \$SKIP_OPT
@@ -433,10 +464,23 @@ else
         LTO_FLAGS="-flto=thin"
     fi
 fi
-if [[ "${use_ccache}" == "1" && "\${CONF:-0}" != "1" && "\${CCACHE_DISABLE:-0}" != "1" && -n "${CCACHE_BIN}" ]]; then
-    exec "${CCACHE_BIN}" "\$PROG" \$LTO_FLAGS \$ARCH_FLAGS "\$@" \$FLAGS \$OPT_FLAGS \$CLANG_GC ${extra_link} \$SKIP_OPT
+TARGET_OPTS=()
+if [[ "\${CONF:-0}" != 1 ]]; then
+    if [[ "\${FULL_LTO_PROMOTE:-0}" == 1 && "\${LTO:-1}" != 0 ]]; then
+        TARGET_OPTS+=(-flto=full)
+    fi
+    if [[ -n "\${CI_PGO_CLANG_FLAGS:-}" ]]; then
+        case " \$* " in
+            *win32-console-wrapper.c*|*mpv.com*|*" -nodefaultlibs "*)
+                TARGET_OPTS+=(-fno-profile-generate) ;;
+            *) TARGET_OPTS+=(-ffp-contract=on "\$CI_PGO_CLANG_FLAGS") ;;
+        esac
+    fi
 fi
-exec "\$PROG" \$LTO_FLAGS \$ARCH_FLAGS "\$@" \$FLAGS \$OPT_FLAGS \$CLANG_GC ${extra_link} \$SKIP_OPT
+if [[ "${use_ccache}" == "1" && "\${CONF:-0}" != "1" && "\${CCACHE_DISABLE:-0}" != "1" && -n "${CCACHE_BIN}" ]]; then
+    exec "${CCACHE_BIN}" "\$PROG" \$LTO_FLAGS \$ARCH_FLAGS "\$@" \$FLAGS \$OPT_FLAGS \$CLANG_GC ${extra_link} \$SKIP_OPT "\${TARGET_OPTS[@]}"
+fi
+exec "\$PROG" \$LTO_FLAGS \$ARCH_FLAGS "\$@" \$FLAGS \$OPT_FLAGS \$CLANG_GC ${extra_link} \$SKIP_OPT "\${TARGET_OPTS[@]}"
 CC_EOF
     chmod 755 "$BIN_DIR/${TARGET_ARCH}-${compiler}"
 done
@@ -565,6 +609,24 @@ python3 -B "$SCRIPT_DIR/manifest_tool.py" list-stages --pinned "$PINNED_MANIFEST
     --manifest "$MANIFEST_PATH" --repo-root "$REPO_ROOT" --profile "$PROFILE" \
     --channel "$CHANNEL" --license "$LICENSE" --ffmpeg-ref "$FFMPEG_REF" --mpv-ref "$MPV_REF" \
     > "$WORK_DIR/stages.tsv"
+source "$SCRIPT_DIR/build-options.sh"
+FULL_C="$(stage_names "$AUTO_FULL_LTO_C_PKGS")"
+FULL_RUST="$(stage_names "$AUTO_FULL_LTO_RUST_PKGS")"
+log "Full LTO tier=$AUTO_FULL_LTO_TIER partitions=$AUTO_FULL_LTO_PARTITIONS C=$FULL_C Rust=$FULL_RUST"
+if [[ "$PGO_TRAIN" == 1 ]]; then
+    OPT_PROFILE=train
+    PGO_FLAG=-fprofile-generate
+    if [[ "$GCC_ARCH" == x86-64-v3 ]]; then
+        PYTHONPATH="$SCRIPT_DIR" python3 -B -c 'import pgo_train; raise SystemExit(0 if pgo_train.host_supports_avx2() else "AVX2 required for v3 training")'
+    fi
+elif [[ -n "$PGO_DIR" ]]; then
+    python3 -B "$SCRIPT_DIR/pgo_release.py" verify-manifest --dir "$PGO_DIR" \
+        --sums-file "$PGO_DIR/SHA256SUMS-pgo.txt" --metadata-file "$PGO_DIR/pgo-metadata.json" \
+        --repo "${REPO_URL#https://github.com/}" --expected-clang-ver "$CLANG_VER" \
+        --expected-toolchain-digest "$TOOLCHAIN_DIGEST"
+    OPT_PROFILE=pgo
+    PGO_FLAG="-fprofile-use=$PGO_DIR/pgo-clang-$GCC_ARCH.profdata"
+fi
 mapfile -t STAGE_LINES < "$WORK_DIR/stages.tsv"
 for line in "${STAGE_LINES[@]}"; do
     IFS=$'\t' read -r pkg stage_rel pkg_ref <<< "$line"
@@ -593,6 +655,7 @@ for line in "${STAGE_LINES[@]}"; do
         export SRC_DIR="$pkg_src"
         export BUILD_DIR="$pkg_build"
         export PKG_NAME="$pkg" PKG_REF="$pkg_ref"
+        stage_options "$pkg"
         bash "$stage_path"
     )
     unset CI_LINK_METRICS CI_LINK_PHASE CI_LINK_TRACE
@@ -648,7 +711,8 @@ python3 -B "$SCRIPT_DIR/bundle_licenses.py" \
 
 # Verify staged binaries (PE32+, GUARD_CF, zero stray DLLs, GPLv3 license, Wine64 smoke).
 VERIFY_SMOKE_ARGS=()
-VERIFY_PROFILE_ARGS=()
+VERIFY_PROFILE_ARGS=(--full-lto-tier "$AUTO_FULL_LTO_TIER" --full-lto-c-pkgs "$FULL_C"
+    --full-lto-rust-pkgs "$FULL_RUST" --opt-profile "$OPT_PROFILE")
 if [[ "$PROFILE" == full ]]; then
     VERIFY_PROFILE_ARGS+=(--mingw-prefix "$PREFIX" --expect-wave3 --expect-curated-shaders)
     python3 -B "$SCRIPT_DIR/sync_mpv_shaders.py" --mpv-dir "$STAGE_MPV" \
@@ -692,6 +756,23 @@ python3 -B "$SCRIPT_DIR/verify_build.py" \
     --toolchain-digest "$TOOLCHAIN_DIGEST" \
     "${VERIFY_SMOKE_ARGS[@]}"
 engine_phase_end
+
+if [[ "$PGO_TRAIN" == 1 ]]; then
+    # Training artifacts never enter the executable release path.
+    engine_phase_begin pgo-training
+    mkdir -p "$WORK_DIR/training"
+    cp "$STAGE_FFMPEG"/{ffmpeg,ffprobe}.exe "$STAGE_MPV/mpv.exe" "$WORK_DIR/training/"
+    train_args=()
+    if [[ "$GCC_ARCH" == x86-64-v3 ]]; then train_args+=(--require-avx2); fi
+    python3 -B "$SCRIPT_DIR/pgo_train.py" --bin-dir "$WORK_DIR/training" \
+        --raw-dir "$WORK_DIR/profile-raw" --llvm-profdata "$CLANG_ROOT/bin/llvm-profdata" \
+        --out-profdata "$OUT_DIR/pgo-clang-$GCC_ARCH.profdata" "${train_args[@]}"
+    cp "$REVISIONS_JSON" "$OUT_DIR/"
+    python3 -B "$SCRIPT_DIR/pgo_release.py" describe --dir "$OUT_DIR" \
+        --arch "$GCC_ARCH" --toolchain-lock "$REPO_ROOT/toolchain.lock.json"
+    engine_phase_end
+    exit 0
+fi
 
 # Package independent ZIP archives + sidecar revisions.json + SHA256SUMS.txt.
 FFMPEG_ZIP="$OUT_DIR/ffmpeg-${LICENSE}-win64-clang-${GCC_ARCH}-cfg-${STAMP}.zip"

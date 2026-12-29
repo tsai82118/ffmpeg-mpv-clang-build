@@ -133,7 +133,7 @@ if ! meson setup "$BUILD_DIR" "$SRC_DIR" \
     exit 1
 fi
 
-ninja -C "$BUILD_DIR" -j "$JOBS"
+python3 -B "$SCRIPT_DIR/terminal_build.py" build ninja -C "$BUILD_DIR" -j"$JOBS"
 
 mkdir -p "$STAGE_MPV/portable_config"
 for bin in mpv.exe mpv.com; do

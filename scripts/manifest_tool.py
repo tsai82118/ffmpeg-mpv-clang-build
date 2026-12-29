@@ -658,6 +658,7 @@ def cmd_write_revisions(args: argparse.Namespace) -> int:
         "mpv_commit": str(pinned.get("mpv_commit", "")).lower(),
         "channel": pinned.get("channel", ""),
         "profile": pinned.get("profile", ""),
+        "license": pinned.get("license", ""),
         "manifest_sha256": pinned["manifest_sha256"],
         "toolchain_digest": args.toolchain_digest,
         "upstream_commits": upstream_commits,

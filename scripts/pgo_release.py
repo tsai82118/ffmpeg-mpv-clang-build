@@ -523,9 +523,36 @@ def verify_pgo_manifest(
     }
 
 
+def describe_profile(root: Path, arch: str, lock_path: Path) -> None:
+    if arch not in VALID_ARCHES:
+        raise ValueError(f"Unknown profile architecture {arch}")
+    lock = json.loads(lock_path.read_bytes())
+    rev = json.loads((root / "revisions.json").read_bytes())
+    if (rev.get("license") != "gpl" or rev.get("profile") != "full" or rev.get("verification_complete") is not True
+            or rev.get("toolchain_digest") != lock["image_digest"]
+            or rev.get("clang_version") != lock["clang_version"]):
+        raise ValueError("PGO build provenance mismatch")
+    profile = root / f"pgo-clang-{arch}.profdata"
+    if not profile.stat().st_size:
+        raise ValueError("Empty profile")
+    _write_json(root / f"pgo-arch-{arch}.json", {
+        "arch": arch, "filename": profile.name, "size_bytes": profile.stat().st_size,
+        "sha256": sha256_file(profile), "clang_version": lock["clang_version"],
+        "clang_full_version": lock["clang_full_version"], "llvm_commit": lock["llvm_commit"],
+        "toolchain_digest": lock["image_digest"], "fp_contract_mode": "on", "cfg_enabled": True,
+        "license": PGO_LICENSE, "hot_targets": list(REQUIRED_HOT_TARGETS),
+        "upstream_commits": _validate_upstream_commits(rev["upstream_commits"]),
+    })
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_desc = sub.add_parser("describe", help="Describe a completed GPL Wine training run")
+    p_desc.add_argument("--arch", required=True, choices=VALID_ARCHES)
+    p_desc.add_argument("--toolchain-lock", required=True, type=Path)
+    p_desc.add_argument("--dir", required=True, type=Path)
 
     p_decide = sub.add_parser("decide", help="Decide whether auto/always/skip mode requires PGO Pass 1")
     p_decide.add_argument("--mode", required=True, choices=["auto", "always", "skip"])
@@ -559,6 +586,9 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     try:
+        if args.command == "describe":
+            describe_profile(args.dir, args.arch, args.toolchain_lock)
+            return 0
         if args.command == "decide":
             arches = [item.strip() for item in args.expected_archs.split(",") if item.strip()]
             res = decide_pgo(

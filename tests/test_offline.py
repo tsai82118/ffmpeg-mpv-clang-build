@@ -745,6 +745,43 @@ class ComplianceAndResourceTests(unittest.TestCase):
             )
             self.assertEqual(verified["status"], "verified")
 
+    def test_profile_description_rejects_wrong_build(self):
+        import pgo_release as pr
+        lock_file = REPO_ROOT / "toolchain.lock.json"
+        lock = json.loads(lock_file.read_bytes())
+        rev = dict(profile="full", license="gpl", verification_complete=True,
+                   clang_version=lock["clang_version"], toolchain_digest=lock["image_digest"],
+                   upstream_commits={n: "a" * 40 for n in pr.REQUIRED_HOT_TARGETS})
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for arch in pr.VALID_ARCHES:
+                data = root / f"pgo-clang-{arch}.profdata"
+                data.write_bytes(arch.encode("ascii"))
+                (root / "revisions.json").write_text(json.dumps(rev))
+                pr.describe_profile(root, arch, lock_file)
+                desc = json.loads((root / f"pgo-arch-{arch}.json").read_bytes())
+                self.assertEqual(desc["license"], "gplv3-synthetic-lavfi")
+                self.assertEqual(desc["sha256"], pr.sha256_file(data))
+                self.assertEqual(desc["hot_targets"], list(pr.REQUIRED_HOT_TARGETS))
+                for field, value in (("license", "nonfree"), ("profile", "minimal"),
+                                     ("verification_complete", False), ("toolchain_digest", "wrong")):
+                    (root / "revisions.json").write_text(json.dumps({**rev, field: value}))
+                    with self.assertRaises(ValueError):
+                        pr.describe_profile(root, arch, lock_file)
+
+    def test_selective_lto_and_instrumentation(self):
+        engine = (SCRIPTS_DIR / "build-engine.sh").read_text()
+        ld = engine.split("<<LD_EOF")[1].split("LD_EOF")[0]
+        self.assertIn("-Xlink=-opt:lldltopartitions=1", ld)
+        self.assertIn("terminal_build.py", ld)
+        self.assertEqual(engine.count("lldltopartitions="), 1)
+        for flag in ("--full-lto-tier", "--full-lto-c-pkgs", "--full-lto-rust-pkgs", "-flto=full",
+                     "-fno-profile-generate", "win32-console-wrapper.c", "--require-avx2", "verify-manifest"):
+            self.assertIn(flag, engine)
+        self.assertLess(engine.index("pgo_train.host_supports_avx2()"), engine.index("stage_options "))
+        self.assertIn("x265|vmaf|libplacebo|ffmpeg|mpv", (SCRIPTS_DIR / "build-options.sh").read_text())
+        self.assertIn("CARGO_PROFILE_RELEASE_LTO=off", (SCRIPTS_DIR / "cross-build.sh").read_text())
+
     def test_detect_vm_resources_tiers(self) -> None:
         vm = load_module(SCRIPTS_DIR / "detect_vm_resources.py", "detect_vm_resources")
         p_tight = vm.compute_profile(2, 12.0, 10.0, 0.0, 40.0)
@@ -1422,6 +1459,19 @@ class FullBuildTests(unittest.TestCase):
             self.assertIn(f"--enable-{feature}", script)
         self.assertIn("--bit-depth=all", (REPO_ROOT / "scripts.d/55-video.sh").read_text())
         self.assertIn("-DENABLE_MULTILIB=ON", (REPO_ROOT / "scripts.d/55-video.sh").read_text())
+
+    def test_win64_abi_and_shallow_version_generation(self):
+        video = (REPO_ROOT / "scripts.d/55-video.sh").read_text().split("    x265)")[0]
+        self.assertIn("-mstack-alignment=16", video)
+        self.assertIn("-fno-strict-aliasing", video)
+        for flag in ("#define STACK_ALIGNMENT 16", "-DSTACK_ALIGNMENT=16"):
+            self.assertLess(video.index(flag), video.index("make -j"))
+        self.assertNotIn("-fno-lto", video)
+        avs = (REPO_ROOT / "scripts.d/64-accelerators.sh").read_text().split("    vapoursynth)")[0]
+        self.assertIn('tag="refs/tags/$PKG_REF"', avs)
+        self.assertIn('fetch --no-tags --depth=1 origin "$tag:$tag"', avs)
+        self.assertLess(avs.index('rev-parse "$tag^{commit}"'), avs.index("cross_cmake"))
+        self.assertIn("rev-parse HEAD", avs)
 
     def test_pinned_input_bound_to_profile_license_and_sources(self):
         with tempfile.TemporaryDirectory() as td:

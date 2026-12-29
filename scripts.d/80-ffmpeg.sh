@@ -140,7 +140,7 @@ if ! CONF="$probe" "$SRC_DIR/configure" \
     exit 1
 fi
 
-make -j "$JOBS"
+python3 -B "$SCRIPT_DIR/terminal_build.py" build make -j"$JOBS"
 make install
 
 cp -f ffbuild/config.mak "$WORK_DIR/ffmpeg-config.mak"
