@@ -11,10 +11,7 @@ case "$PKG_NAME" in
             -DCURL_USE_LIBIDN2=OFF -DUSE_NGHTTP2=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF
         ;;
     dlfcn) cross_cmake -DBUILD_TESTS=OFF ;;
-    ladspa)
-        install -m 644 "$SRC_DIR/src/ladspa.h" "$PREFIX/include/"
-        install -m 644 "$SRC_DIR/doc/COPYING" "$SRC_DIR/COPYING"
-        ;;
+    ladspa) install -m 644 "$SRC_DIR/src/ladspa.h" "$PREFIX/include/" ;;
     frei0r) install -m 644 "$SRC_DIR/include/frei0r.h" "$PREFIX/include/" ;;
     opencl-headers) cross_cmake -DOPENCL_HEADERS_BUILD_TESTING=OFF ;;
     opencl-icd)

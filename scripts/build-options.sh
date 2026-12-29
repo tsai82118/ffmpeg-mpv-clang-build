@@ -20,6 +20,31 @@ stage_names() {
     printf '%s' "$result"
 }
 
+# Copy only regular upstream files, including notices in source subdirectories.
+collect_notices() (
+    local pkg="$1" src="$2" dest="$3" notice nested="" name=""
+    mkdir -p "$dest"
+    shopt -s nocaseglob
+    for notice in "$src"/{LICENSE*,LICENCE*,COPYING*,COPYRIGHT*,NOTICE*,PATENTS*}; do
+        if [[ -s "$notice" && -f "$notice" && ! -L "$notice" ]]; then
+            cp "$notice" "$dest/"
+        fi
+    done
+    case "$pkg" in
+        avisynth) nested=distrib/docs/english/source/avisynthdoc/license.rst; name=LICENSE.rst ;;
+        glib) nested=LICENSES/LGPL-2.1-or-later.txt; name=LICENSE-LGPL-2.1-or-later.txt ;;
+        liblensfun) nested=docs/lgpl-3.0.txt; name=LICENSE-lgpl-3.0.txt ;;
+        ladspa) nested=doc/COPYING; name=COPYING ;;
+    esac
+    if [[ -n "$nested" ]]; then
+        [[ -s "$src/$nested" && -f "$src/$nested" && ! -L "$src/$nested" ]] || {
+            echo "Missing upstream notice for $pkg: $nested" >&2
+            exit 1
+        }
+        cp "$src/$nested" "$dest/$name"
+    fi
+)
+
 stage_options() {
     local name="$1"
     export FULL_LTO_PROMOTE=0 FULL_LTO_RUST=0 CI_PGO_CLANG_FLAGS=""

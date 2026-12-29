@@ -28,7 +28,18 @@ case "$PKG_NAME" in
         cross_cmake -DBUILD_CODEC=OFF -DBUILD_TESTING=OFF
         sed -i 's/-l-lpthread/-lpthread/g' "$PREFIX/lib/pkgconfig/libopenjp2.pc"
         ;;
-    libaribcaption) cross_cmake -DARIBCC_USE_DIRECTWRITE=ON ;;
+    libaribcaption)
+        # Its private C implementation and C++ decoder share names with
+        # libcrypto, but use a different context layout. Rename both sides.
+        private="-DMD5_Init=aribcc_MD5_Init -DMD5_Update=aribcc_MD5_Update -DMD5_Final=aribcc_MD5_Final"
+        cross_cmake -DARIBCC_USE_DIRECTWRITE=ON \
+            "-DCMAKE_C_FLAGS=$private" "-DCMAKE_CXX_FLAGS=$private"
+        "$TARGET_ARCH-nm" -g "$PREFIX/lib/libaribcaption.a" > "$BUILD_DIR/symbols.txt"
+        if grep -Eq '[[:space:]]MD5_(Init|Update|Final)$' "$BUILD_DIR/symbols.txt"; then
+            echo "libaribcaption still refers to unprefixed MD5 symbols" >&2
+            exit 1
+        fi
+        ;;
     libaribb24) cross_autotools ;;
     *) echo "Unexpected package: $PKG_NAME" >&2; exit 2 ;;
 esac

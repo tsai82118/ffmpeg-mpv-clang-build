@@ -669,14 +669,7 @@ for line in "${STAGE_LINES[@]}"; do
     unset CI_LINK_METRICS CI_LINK_PHASE CI_LINK_TRACE
     sanitize_and_verify_pkgconfig "$pkg"
     if [[ "$PROFILE" == full ]]; then
-        mkdir -p "$NOTICE_DIR/$pkg"
-        shopt -s nocaseglob
-        for notice in "$pkg_src"/{LICENSE*,LICENCE*,COPYING*,COPYRIGHT*,NOTICE*,PATENTS*}; do
-            if [[ -s "$notice" && -f "$notice" && ! -L "$notice" ]]; then
-                cp "$notice" "$NOTICE_DIR/$pkg/"
-            fi
-        done
-        shopt -u nocaseglob
+        collect_notices "$pkg" "$pkg_src" "$NOTICE_DIR/$pkg"
     fi
     engine_phase_end
     rm -rf "$pkg_build" "$pkg_src"

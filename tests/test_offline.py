@@ -1491,6 +1491,19 @@ class FullBuildTests(unittest.TestCase):
         self.assertIn("--bit-depth=all", (REPO_ROOT / "scripts.d/55-video.sh").read_text())
         self.assertIn("-DENABLE_MULTILIB=ON", (REPO_ROOT / "scripts.d/55-video.sh").read_text())
 
+    def test_caption_symbols_are_private_to_the_c_and_cpp_build(self):
+        recipe = (REPO_ROOT / "scripts.d/51-foundations.sh").read_text()
+        caption = recipe.split("    libaribcaption)", 1)[1].split("    libaribb24)", 1)[0]
+        for name in ("Init", "Update", "Final"):
+            define = f"-DMD5_{name}=aribcc_MD5_{name}"
+            self.assertEqual(recipe.count(define), 1)
+            self.assertIn(define, caption)
+        for lang in ("C", "CXX"):
+            self.assertIn(f'"-DCMAKE_{lang}_FLAGS=$private"', caption)
+        self.assertIn('"$TARGET_ARCH-nm" -g "$PREFIX/lib/libaribcaption.a"', caption)
+        self.assertIn("MD5_(Init|Update|Final)$", caption)
+        self.assertNotIn("--allow-multiple-definition", recipe)
+
     def test_win64_abi_and_shallow_version_generation(self):
         video = (REPO_ROOT / "scripts.d/55-video.sh").read_text().split("    x265)")[0]
         self.assertIn("-mstack-alignment=16", video)
@@ -1541,6 +1554,11 @@ class FullBuildTests(unittest.TestCase):
 
     def test_nonfree_aliases_and_notice_retention(self):
         import bundle_licenses
+        engine = (SCRIPTS_DIR / "build-engine.sh").read_text()
+        self.assertLess(engine.index('collect_notices "$pkg"'), engine.index('rm -rf "$pkg_build" "$pkg_src"'))
+        helper = (SCRIPTS_DIR / "build-options.sh").read_text()
+        for rel in ("avisynthdoc/license.rst", "LICENSES/LGPL-2.1-or-later.txt", "docs/lgpl-3.0.txt", "doc/COPYING"):
+            self.assertIn(rel, helper)
         for name in ("libfdk_aac", "fdk-aac", "libfdk_xhe_aac", "libmpeghdec", "libnpp",
                      "cuda-nvcc", "decklink", "libndi_newtek"):
             with self.assertRaises(self.mt.ManifestError):
@@ -1589,7 +1607,8 @@ class FullBuildTests(unittest.TestCase):
             self.assertIn(flag, engine)
         self.assertNotIn("--allow-no-", engine)
         self.assertIn("--require-smoke", (SCRIPTS_DIR / "ci-full.sh").read_text())
-        self.assertLess(engine.index('cp "$notice"'), engine.index('rm -rf "$pkg_build" "$pkg_src"'))
+        self.assertIn('collect_notices "$pkg" "$pkg_src" "$NOTICE_DIR/$pkg"', engine)
+        self.assertIn('cp "$notice" "$dest/"', (SCRIPTS_DIR / "build-options.sh").read_text())
 
 
 class DistributionTests(unittest.TestCase):
