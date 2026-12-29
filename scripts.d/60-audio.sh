@@ -10,7 +10,8 @@ case "$PKG_NAME" in
     codec2)
         # The upstream project cross-builds generate_codebook with a native compiler.
         export -n CMAKE_TOOLCHAIN_FILE
-        cross_configure
+        # Prefix two private DSP functions that also exist in the Speex archive.
+        cross_configure "-DCMAKE_C_FLAGS=-Dlpc_to_lsp=codec2_lpc_to_lsp -Dlsp_to_lpc=codec2_lsp_to_lpc"
         cmake --build "$BUILD_DIR" --target codec2 -j "$JOBS"
         cmake --install "$BUILD_DIR/src"
         ;;

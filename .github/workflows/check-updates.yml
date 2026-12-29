@@ -1,0 +1,24 @@
+name: Check upstream releases
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '24 3 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Compare release tags and verify source digests
+        run: |
+          status=0
+          python3 scripts/check_updates.py --json /tmp/report.json --markdown /tmp/report.md || status=$?
+          cat /tmp/report.md >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/report.json
+          exit "$status"

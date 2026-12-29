@@ -152,8 +152,38 @@ jobs:
               --pin "/tmp/dist/pinned-manifest/$channel.json" --builder "$GITHUB_SHA" "${args[@]}"
           done
 
-  cleanup:
+  publish:
     needs: [resolve, build, verify]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish && needs.verify.result == 'success'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: /tmp/dist
+      - name: Recheck all payloads and publish only verified generations
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNELS: ${{ needs.resolve.outputs.channels }}
+          STAMP: ${{ needs.resolve.outputs.stamp }}
+          PUBLISH: ${{ needs.resolve.outputs.publish }}
+        run: |
+          set -euo pipefail
+          for channel in $(jq -r '.[]' <<< "$CHANNELS"); do
+            mkdir "/tmp/dist/$channel"
+            for arch in x86-64-v3 x86-64; do
+              mv "/tmp/dist/build-$channel-$arch" "/tmp/dist/$channel/$arch"
+            done
+            python3 scripts/publish_release.py --root "/tmp/dist/$channel" \
+              --pin "/tmp/dist/pinned-manifest/$channel.json" --stamp "$STAMP"
+          done
+
+  cleanup:
+    needs: [resolve, build, verify, publish]
     if: always() && needs.resolve.result != 'skipped'
     permissions:
       actions: write

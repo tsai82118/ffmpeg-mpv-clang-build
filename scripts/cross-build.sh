@@ -45,6 +45,9 @@ cross_cargo() {
     export CC_x86_64_pc_windows_gnu="$TARGET_ARCH-clang" CXX_x86_64_pc_windows_gnu="$TARGET_ARCH-clang++"
     export AR_x86_64_pc_windows_gnu="$TARGET_ARCH-ar"
     export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C target-cpu=$GCC_ARCH -C control-flow-guard=yes"
+    # Both staticlibs carry Rust std. Cross-crate ThinLTO in just one archive
+    # creates incompatible copies of the runtime when linking the two together.
+    export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_DEBUG=0
     export RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0
     export PKG_CONFIG_x86_64_pc_windows_gnu="$TARGET_ARCH-pkg-config" PKG_CONFIG_ALLOW_CROSS=1
     export PKG_CONFIG_ALL_STATIC=1

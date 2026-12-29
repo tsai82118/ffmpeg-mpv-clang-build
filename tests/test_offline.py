@@ -151,7 +151,7 @@ class RepoPolicyTests(unittest.TestCase):
     def test_workflows_yaml_and_structure(self) -> None:
         wf_files = sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
         tmpl_files = sorted((REPO_ROOT / ".github" / "ISSUE_TEMPLATE").glob("*.yml"))
-        self.assertEqual({p.name for p in wf_files}, {"build.yml", "m1-build.yml", "toolchain.yml", "toolchain-watch.yml"})
+        self.assertEqual({p.name for p in wf_files}, {"build.yml", "check-updates.yml", "m1-build.yml", "toolchain.yml", "toolchain-watch.yml"})
 
         try:
             import yaml  # type: ignore
@@ -1485,6 +1485,50 @@ class FullBuildTests(unittest.TestCase):
         self.assertNotIn("--allow-no-", engine)
         self.assertIn("--require-smoke", (SCRIPTS_DIR / "ci-full.sh").read_text())
         self.assertLess(engine.index('cp "$notice"'), engine.index('rm -rf "$pkg_build" "$pkg_src"'))
+
+
+class DistributionTests(unittest.TestCase):
+    def test_upstream_versions_and_digests(self):
+        import check_updates as updates
+        self.assertEqual(updates.newest("ffmpeg", "n8.9", ["n8.10.1", "n9.0-rc1", "v99"]), "n8.10.1")
+        self.assertEqual(updates.newest("mpv", "v1.2.3", ["v1.2.4", "v2.0", "v3.0.0-rc"]), "v1.2.4")
+        self.assertEqual(updates.newest("libplacebo", "v8.9.9", ["v8.11.0", "v9.0"]), "v8.11.0")
+        self.assertEqual(updates.newest("sdl2", "release-2.0.1", ["release-3.1.1"]), "release-2.0.1")
+        self.assertEqual(updates.newest("libvpl", "v2.1.0", ["v2023.1.0", "v2.10.0"]), "v2.10.0")
+        self.assertEqual(updates.newest("curl", "curl-1_1_1", ["curl-1_11_1"]), "curl-1_11_1")
+        items = list(updates.inventory(REPO_ROOT / "packages/manifest.json"))
+        for channel in ("stable", "nightly"):
+            self.assertEqual({e["name"] for scope, e in items if scope == channel}, {"mpv", "ffmpeg", "libplacebo"})
+        tar = next(item for item in items if item[1].get("source_type") == "tarball")
+        with mock.patch.object(updates, "archive_digest", return_value="0" * 64):
+            self.assertEqual(updates.check(tar)["status"], "mismatch")
+
+    def test_distinct_stable_retention(self):
+        import publish_release as release
+        groups = {}
+        for i, version in enumerate(["n1.0", "n2.0", "n2.0", "n3.0"]):
+            groups[i] = release.product_names("ffmpeg", f"{version}-2026010{i+1}-120000-11-1")
+        mpv = release.product_names("mpv", "v1.2.3-20260101-120000-11-1")
+        names = {name: {} for name in sum(groups.values(), []) + mpv + ["foreign.zip"]}
+        self.assertEqual(set(release.stable_prune(names)), set(groups[0] + groups[1]))
+        del names[groups[3][0]]
+        self.assertEqual(set(release.stable_prune(names)), set(groups[1]))
+        daily = [f"daily-202601{i:02d}-120000-11-1" for i in range(1, 17)]
+        others = ["stable", "toolchain-latest", "pgo-latest", "manual", "daily-malformed"]
+        rows = [dict(tag_name=t, draft=False) for t in daily + others]
+        self.assertEqual(release.daily_prune(rows), daily[:2][::-1])
+
+    def test_failed_release_never_prunes(self):
+        import publish_release as release
+        with tempfile.TemporaryDirectory() as tmp:
+            for product in release.PRODUCTS:
+                for name in release.product_names(product, "test"):
+                    (Path(tmp) / name).write_bytes(b"partial")
+            with mock.patch.object(release, "pages", side_effect=[[dict(tag_name="stable", id=1)], []]), \
+                    mock.patch.object(release, "gh") as gh, self.assertRaisesRegex(ValueError, "upload mismatch"):
+                release.publish(Path(tmp), "stable", "test", "f" * 64)
+            self.assertEqual(gh.call_count, 1)
+            self.assertEqual(gh.call_args.args[:2], ("release", "upload"))
 
 
 if __name__ == "__main__":
