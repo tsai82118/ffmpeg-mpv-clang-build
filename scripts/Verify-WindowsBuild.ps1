@@ -834,7 +834,7 @@ function Invoke-BuildVerification {
         } else {
             $requiredFlags = @(
                 '--enable-gpl', '--enable-version3',
-                '--enable-libx264', '--enable-libx265', '--enable-libsvtav1', '--enable-libaom', '--enable-libdav1d', '--enable-librav1e',
+                '--enable-libx264', '--enable-libx265', '--enable-libsvtav1', '--enable-libaom', '--enable-libdav1d', '--enable-libvpx', '--enable-librav1e',
                 '--enable-libvvenc', '--enable-libvvdec', '--enable-liboapv', '--enable-libxeve', '--enable-libxevd',
                 '--enable-libsvtjpegxs', '--enable-libkvazaar', '--enable-libopenh264', '--enable-liblc3', '--enable-libopenjpeg',
                 '--enable-libaribcaption', '--enable-libaribb24', '--enable-libplacebo',
@@ -905,7 +905,7 @@ function Invoke-BuildVerification {
             Write-Host "  [REG OK] Minimal filters (ass, libplacebo) and $($reqHwaccels.Count) hwaccels verified"
         } else {
             $reqEncoders = @(
-                'libx264', 'libx265', 'libsvtav1', 'librav1e',
+                'libx264', 'libx265', 'libsvtav1', 'libvpx-vp9', 'librav1e',
                 'libvvenc', 'liboapv', 'libxeve', 'libsvtjpegxs', 'libkvazaar', 'libopenh264',
                 'liblc3', 'libtwolame', 'libshine', 'libcodec2', 'libilbc'
             )
@@ -998,6 +998,7 @@ function Invoke-BuildVerification {
                         @{ Name = 'x264_10bit'; Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.5', '-pix_fmt', 'yuv444p10le', '-c:v', 'libx264', '-f', 'null', '-') },
                         @{ Name = 'x265';       Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.5', '-pix_fmt', $x265Pix, '-c:v', 'libx265', '-f', 'null', '-') },
                         @{ Name = 'svtav1';     Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.5', '-c:v', 'libsvtav1', '-f', 'null', '-') },
+                        @{ Name = 'vpx_vp9';    Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.5', '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '6', '-f', 'null', '-') },
                         @{ Name = 'rav1e';      Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:d=0.5', '-c:v', 'librav1e', '-speed', '10', '-f', 'null', '-') },
                         @{ Name = 'twolame';    Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=f=440:d=0.5', '-c:a', 'libtwolame', '-f', 'null', '-') },
                         @{ Name = 'speex';      Args = @('-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'sine=f=440:r=16000:d=0.5', '-c:a', 'libspeex', '-f', 'null', '-') },

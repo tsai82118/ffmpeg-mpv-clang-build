@@ -45,6 +45,13 @@ def inspect_build(root, arch, stamp):
                 "ToolchainDigest": revisions["toolchain_digest"],
             }.items():
                 require(report.get(key) == expected, f"{name}: mismatched {key}")
+            binaries = ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe") if product == "ffmpeg" else ("mpv.exe", "mpv.com")
+            require(set(report["SHA256"]) == set(binaries), f"{name}: unexpected binary inventory")
+            require(report["OptimizationProfile"] in ("default", "pgo"), f"{name}: training build")
+            for binary in binaries:
+                with archive.open(binary) as stream:
+                    digest_exe = hashlib.file_digest(stream, "sha256").hexdigest()
+                require(digest_exe == report["SHA256"][binary].lower(), f"{name}: {binary} changed")
             if product == "ffmpeg":
                 for key in ("HasWave3Parity", "HasLibvmaf", "X264BitDepthMultilib"):
                     require(report.get(key) is True, f"{name}: {key} missing")
@@ -69,6 +76,9 @@ def compare(root, pin, builder, stamp, publish):
                              digest=lock["image_digest"], manifest_sha256=pin["manifest_sha256"])
     require(merged["profile"] == "full" and merged["channel"] == pin["channel"], "wrong profile or channel")
     require(merged.get("license") == pin["license"] == "gpl", "wrong license")
+    for product in PRODUCTS:
+        require(merged[product + "_ref"] == pin[product + "_ref"]
+                and merged[product + "_commit"] == pin[product + "_commit"], "product metadata mismatch")
     sources = {}
     for key, value in pin["packages"].items():
         sources[key] = value["commit"]

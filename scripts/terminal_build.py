@@ -90,10 +90,8 @@ def compile_limit(argv: list[str], cgroup: Path | None = None) -> tuple[int, str
         or os.environ.get("CONF") == "1"
         or os.environ.get("LTO") == "0"
         or not os.environ.get("CI_LLD_LOCK_FILE")
-        or len(argv) != 4
-        or argv[1] != "bash"
-        or Path(argv[2]).name != "safe_make.sh"
-        or argv[3] != "-j2"
+        or os.environ.get("CI_AUTO_MAKE_JOBS") != "1"
+        or argv != ["make", "-j2"]
     ):
         return 2, "fixed"
     config = dict(

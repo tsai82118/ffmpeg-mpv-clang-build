@@ -75,7 +75,7 @@ if [[ "$PROFILE" == full ]]; then
         --enable-libzimg --enable-libsoxr --enable-libjxl --enable-libopenjpeg
         --enable-libaribcaption --enable-libaribb24
         --enable-libx264 --enable-libx265 --enable-libsvtav1 --enable-libaom
-        --enable-libdav1d --enable-librav1e --enable-libvvenc --enable-libvvdec
+        --enable-libdav1d --enable-libvpx --enable-librav1e --enable-libvvenc --enable-libvvdec
         --enable-liboapv --enable-libxeve --enable-libxevd --enable-libsvtjpegxs
         --enable-libkvazaar --enable-libopenh264 --enable-liblcevc-dec
         --enable-liblc3 --enable-libtwolame --enable-libshine --enable-libspeex

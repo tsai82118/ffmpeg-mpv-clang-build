@@ -489,7 +489,7 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
                 req_flags = [
                     "--enable-gpl", "--enable-version3",
                     "--enable-libx264", "--enable-libx265", "--enable-libsvtav1", "--enable-libaom",
-                    "--enable-libdav1d", "--enable-librav1e", "--enable-libvvenc", "--enable-libvvdec",
+                    "--enable-libdav1d", "--enable-libvpx", "--enable-librav1e", "--enable-libvvenc", "--enable-libvvdec",
                     "--enable-liboapv", "--enable-libxeve", "--enable-libxevd", "--enable-libsvtjpegxs",
                     "--enable-libkvazaar", "--enable-libopenh264", "--enable-liblc3", "--enable-libopenjpeg",
                     "--enable-libaribcaption", "--enable-libaribb24", "--enable-libplacebo",
@@ -550,7 +550,7 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
                 print("  [WINE REG OK] Minimal filters (ass, libplacebo) and hwaccels verified")
             else:
                 req_encoders = [
-                    "libx264", "libx265", "libsvtav1", "librav1e",
+                    "libx264", "libx265", "libsvtav1", "libvpx-vp9", "librav1e",
                     "libvvenc", "liboapv", "libxeve", "libsvtjpegxs", "libkvazaar", "libopenh264",
                     "liblc3", "libtwolame", "libshine", "libcodec2", "libilbc",
                 ]
@@ -649,6 +649,7 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
                     ("x264_10bit", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.5", "-pix_fmt", "yuv444p10le", "-c:v", "libx264", "-f", "null", "-"]),
                     ("x265",       ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.5", "-pix_fmt", x265_pix, "-c:v", "libx265", "-f", "null", "-"]),
                     ("svtav1",     ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.5", "-c:v", "libsvtav1", "-f", "null", "-"]),
+                    ("vpx_vp9",    ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.5", "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "6", "-f", "null", "-"]),
                     ("rav1e",      ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:d=0.5", "-c:v", "librav1e", "-speed", "10", "-f", "null", "-"]),
                     ("twolame",    ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=0.5", "-c:a", "libtwolame", "-f", "null", "-"]),
                     ("speex",      ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:r=16000:d=0.5", "-c:a", "libspeex", "-f", "null", "-"]),
@@ -868,7 +869,7 @@ def main() -> int:
                 required_cfg = [
                     "CONFIG_GPL", "CONFIG_VERSION3",
                     "CONFIG_LIBX264", "CONFIG_LIBX265", "CONFIG_LIBSVTAV1", "CONFIG_LIBAOM",
-                    "CONFIG_LIBDAV1D", "CONFIG_LIBRAV1E", "CONFIG_LIBVVENC", "CONFIG_LIBVVDEC",
+                    "CONFIG_LIBDAV1D", "CONFIG_LIBVPX", "CONFIG_LIBRAV1E", "CONFIG_LIBVVENC", "CONFIG_LIBVVDEC",
                     "CONFIG_LIBOAPV", "CONFIG_LIBXEVE", "CONFIG_LIBXEVD", "CONFIG_LIBSVTJPEGXS",
                     "CONFIG_LIBKVAZAAR", "CONFIG_LIBOPENH264", "CONFIG_LIBLC3", "CONFIG_LIBOPENJPEG",
                     "CONFIG_LIBARIBCAPTION", "CONFIG_LIBARIBB24", "CONFIG_LIBPLACEBO",

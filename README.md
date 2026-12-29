@@ -11,9 +11,9 @@
 | Milestone | Scope | Status |
 |---|---|---|
 | **M0** | Repository scaffold (SHA-256 Git), standalone MIT toolchain builder (latest stable), **2-stage Host Clang IR PGO** (3-job split workflow), dynamic latest-stable `sccache` (`.sha256` verified), GHCR container image, version-free `toolchain-latest` `.tar.zst` release, compliance/verification/PGO utilities, offline test suite | **Complete (`toolchain-latest` + public GHCR + `toolchain.lock.json`)** |
-| **M1** | Clean-room Shell-stage build engine (`scripts.d/*.sh` + `packages/manifest.json`) with minimal `ffmpeg.exe` + `mpv.exe` passing dual-arch `GUARD_CF` verification | **In progress (clean-room `scripts.d/*.sh` + `packages/manifest.json` + dual-arch CI verification)** |
-| **M2** | Full codec/filter parity (Wave 1/1b/2/VMAF/Wave 3), 25 curated license-audited GLSL shaders, and declarative update watcher | Planned |
-| **M3** | Selective Full LTO, target-side pure GPLv3 synthetic `lavfi` PGO (`pgo-latest`), resource auto-tuning & cache hygiene | Planned |
+| **M1** | Clean-room Shell-stage build engine (`scripts.d/*.sh` + `packages/manifest.json`) with minimal `ffmpeg.exe` + `mpv.exe` passing dual-arch `GUARD_CF` verification | **Minimal verified on nightly and stable, both architectures** |
+| **M2** | Full codec/filter parity (Wave 1/1b/2/VMAF/Wave 3), 25 curated license-audited GLSL shaders, and declarative update watcher | Full build in validation |
+| **M3** | Selective Full LTO, target-side pure GPLv3 synthetic `lavfi` PGO (`pgo-latest`), resource auto-tuning & cache hygiene | Training and cutover checks in progress |
 
 ---
 
@@ -35,7 +35,7 @@
    - 官方靜態 `x86_64-unknown-linux-musl` binary（下載時同步核對官方 `.sha256` sidecar），同時收進 `toolchain-rustup.tar.zst`（供 Colab / VM 下載）並安裝至 `docker/Dockerfile.toolchain` 的 `/usr/local/bin/sccache`。
 4. **兩種預訓練 PGO 釋出邊界**：
    - **Host Clang 編譯器本體 IR PGO**（M0 已實作）：隨 `toolchain-latest` 以 `toolchain-host-pgo.tar.zst` 釋出（含 `clang-host-pgo.profdata` + `host-clang-pgo-metadata.json`）。
-   - **目標端 FFmpeg/mpv 合成 `lavfi` PGO（`pgo-latest`）**：M0 已備妥乾淨版 `scripts/pgo_train.py`、`scripts/pgo_release.py`（版本無關檔名 `pgo-clang-<arch>.profdata`）與預編 `libclang_rt.profile`；實際產出 `pgo-latest` 將於 M1/M2 建出 `ffmpeg.exe`/`mpv.exe` 後接回。
+   - **目標端 FFmpeg/mpv 合成 `lavfi` PGO（`pgo-latest`）**：M0 已備妥乾淨版 `scripts/pgo_train.py`、`scripts/pgo_release.py`（版本無關檔名 `pgo-clang-<arch>.profdata`）與預編 `libclang_rt.profile`；`build.yml` 的訓練模式會建立及驗證兩個架構的 profile。
 
 ---
 
@@ -44,8 +44,38 @@
 本專案自 M1–M3 起採 **方案 A（雙軌解耦發佈）**，`packages/manifest.json` 將底層穩定相依套件（`libs`）與兩個獨立發佈頻道分離：
 
 - **Daily / Nightly 頻道（GitHub `Latest`）**：追蹤 FFmpeg `master` 與 mpv `master`；GitHub Release 的 `Latest` 標記固定指向最新 Daily 建置，保留最新 14 個日常版本，清理流程絕不刪除 `stable`、`toolchain-latest` 或 `pgo-latest`。
-- **Stable 頻道（`stable` tag，`--latest=false`）**：事件驅動（僅於上游釋出新穩定版時觸發），將 **FFmpeg 穩定版（`nX.Y(.Z)`）** 與 **mpv 穩定版（`vX.Y.Z`）** 解耦獨立建置與驗證，避免單一上游重大 API/ABI 變更互相卡住，並搭配各自相容之 PGO profile。
+- **Stable 頻道（`stable` tag，`--latest=false`）**：各產品獨立追蹤穩定版標籤，現階段手動選擇發佈時機，將 **FFmpeg 穩定版（`nX.Y(.Z)`）** 與 **mpv 穩定版（`vX.Y.Z`）** 的版本分別鎖定，mpv 使用同次建置的 FFmpeg 靜態庫。
 - **驗證通過後滾動保留（`stable` + `stable-1`）**：`stable` Release 內固定保留**最新 `stable` 與前一版 `stable-1`**（含對應之 `SHA256SUMS`、`revisions.json` 與 GPLv3 授權合規檔）。只有在新的 `stable` 建置**完整通過驗證且正常完成 Release 發佈之後**，才移除 `stable` Release 內舊的 **`stable-2`** 版本檔案；若建置、驗證或上傳任一步驟失敗，既有 `stable` 與 `stable-1` 維持原狀不刪。
+
+---
+
+## 完整建置、訓練與切換檢核
+
+現階段保留 `m1-build.yml` 作為獨立的 `minimal` 回歸測試。[`build.yml`](.github/workflows/build.yml) 使用 `full` GPL 設定。手動執行時，`channel` 可選 `nightly`、`stable` 或 `both`。測試分支 `ci/m2-m3` 以提交訊息中的 `[verify-full]` 啟動雙軌驗證。兩個架構使用同一份頻道來源清單和唯讀的鎖版工具鏈。
+
+| 項目 | 操作與驗收方式 |
+|---|---|
+| M2a | 依 manifest 的相依順序建置 Wave 1／1b／2、Rust 和 VMAF。保留 x264 8+10-bit、x265 8+10+12-bit 及 VMAF 內建模型檢查。 |
+| M2b | 加入 Wave 3 的 21 項功能。在 Wine 驗證註冊與合成輸出，再重驗 ZIP、PE、授權及雜湊。 |
+| M2c | mpv 內附 25 支預設關閉的 GLSL。比對兩個架構的 shader 雜湊與來源。[`check-updates.yml`](.github/workflows/check-updates.yml) 每日輸出 JSON 和 Markdown，僅報告候選更新。 |
+| M3a | `full_lto_tier` 預設 `off`，保留 ThinLTO。可選 `auto` 或 `0` 到 `3`。每包的 `build-report.json` 記錄實際選用的套件。Windows 連結器依鎖定與即時記憶體狀況控制併發。 |
+| M3b | 選定單一頻道並開啟 `pgo_training`。僅用 `gplv3-synthetic-lavfi` 訓練 x265、VMAF、libplacebo、FFmpeg、mpv。v3 先查 AVX2。驗證兩架構的來源、工具鏈、大小和雜湊後才可發佈 `pgo-latest`。一般建置會檢查並使用七天內的相容資料。 |
+| M3c | 每個頻道與架構的 ccache、sccache 和 Cargo 合計上限 900 MiB。四路分攤 repo 目前用量距 9 GB 的剩餘額度，無法取得用量時跳過儲存。快取寫入成功後只清理同一分支的舊世代。交接 artifact 保留 1 天並在流程結束時清除。 |
+
+預設 `publish=false`，CI 僅交接驗證結果與來源資料。只有在 `main` 手動開啟發佈並通過兩個架構的驗證後，發佈工作才有寫入 Release 的權限。訓練模式只交接 profile 與對應紀錄。Stable 檔名含產品、版本與 UTC 時間戳，兩個產品分別保留最近兩個版本，並在遠端檔案大小與雜湊驗證成功後才清理舊檔。
+
+### 從舊建置切換前
+
+- [ ] 完成兩個頻道各兩個架構的完整 CI，逐一核對 `build-report.json`、跨架構來源與 25 支 shader。
+- [ ] 在支援對應指令集的 Windows 電腦上，對各 ZIP 執行下列驗收。指令中的變數為 ZIP 路徑。
+- [ ] 驗證合成 PGO 訓練、兩份 `pgo-clang-<arch>.profdata`、`SHA256SUMS-pgo.txt`、`pgo-metadata.json` 與日後建置的回用結果。
+- [ ] 核對兩產品的 GPLv3 全文、第三方授權及來源清單。測試上傳失敗時保留舊版，並核對 daily 14 版、stable 每產品兩版與保護標籤。
+- [ ] 查核整個 repo 的快取使用量與交接檔清理結果。完成驗收並取得正式切換授權後，才移轉排程及發佈入口。
+
+```powershell
+.\scripts\Verify-WindowsBuild.ps1 -Target $FfmpegZip -License gpl -Package ffmpeg -Profile full
+.\scripts\Verify-WindowsBuild.ps1 -Target $MpvZip -License gpl -Package mpv -Profile full -ExpectCuratedShaders
+```
 
 ---
 

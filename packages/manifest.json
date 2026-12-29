@@ -75,6 +75,7 @@
       "svt-av1",
       "aom",
       "dav1d",
+      "vpx",
       "rav1e",
       "vvenc",
       "vvdec",
@@ -360,6 +361,7 @@
         "svt-av1",
         "aom",
         "dav1d",
+        "vpx",
         "rav1e",
         "vvenc",
         "vvdec",
@@ -587,6 +589,16 @@
       "repo": "https://code.videolan.org/videolan/dav1d.git",
       "ref": "1.6.0",
       "license": "BSD-2-Clause",
+      "gpl_only": false,
+      "nonfree_only": false,
+      "depends": []
+    },
+    "vpx": {
+      "stage": "scripts.d/55-video.sh",
+      "source_type": "git",
+      "repo": "https://chromium.googlesource.com/webm/libvpx",
+      "ref": "v1.17.0",
+      "license": "BSD-3-Clause",
       "gpl_only": false,
       "nonfree_only": false,
       "depends": []

@@ -191,7 +191,7 @@ engine_phase_end() {
     fi
     stop_ci_heartbeat
     if [[ -f "$SCRIPT_DIR/build_metrics.py" ]]; then
-        python3 -B "$SCRIPT_DIR/build_metrics.py" finish \
+        CI_THINLTO_TRACE="$ENGINE_ACTIVE_LINK_TRACE" python3 -B "$SCRIPT_DIR/build_metrics.py" finish \
             "$ENGINE_ACTIVE_PHASE" \
             "${ENGINE_ACTIVE_NINJA:-$WORK_DIR}" \
             "$ENGINE_ACTIVE_SNAPSHOT" \
@@ -294,7 +294,9 @@ ENGINE_PHASE_LOG="$(mktemp "$WORK_DIR/.ci-phases.XXXXXXXX")" || ENGINE_PHASE_LOG
 # Auto-detect runner resources when parallelism flags are not explicitly set.
 AUTO_SHELL="$(python3 -B "$SCRIPT_DIR/detect_vm_resources.py" --shell --work-dir "$WORK_DIR" --license "$LICENSE" --full-lto-tier "$FULL_LTO_TIER")"
 eval "$AUTO_SHELL"
+export CI_AUTO_MAKE_JOBS=0
 if [[ -z "$JOBS" ]]; then
+    export CI_AUTO_MAKE_JOBS=1
     JOBS="$AUTO_EFF_CPUS"
     if [[ "$AUTO_VM_TIER" == "TIGHT_FREE" ]]; then
         JOBS="$AUTO_SUB_MAKEJOBS"
@@ -466,7 +468,8 @@ else
 fi
 TARGET_OPTS=()
 if [[ "\${CONF:-0}" != 1 ]]; then
-    if [[ "\${FULL_LTO_PROMOTE:-0}" == 1 && "\${LTO:-1}" != 0 ]]; then
+    # Some configure probes read object bytes directly, notably x264 endianness.
+    if [[ "\${FULL_LTO_PROMOTE:-0}" == 1 && "\${LTO:-1}" != 0 && " \$* " != *" -fno-lto "* ]]; then
         TARGET_OPTS+=(-flto=full)
     fi
     if [[ -n "\${CI_PGO_CLANG_FLAGS:-}" ]]; then

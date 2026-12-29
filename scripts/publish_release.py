@@ -62,7 +62,8 @@ def stable_prune(assets):
             if match:
                 version, stamp = match.groups()
                 group = product_names(product, f"{version}-{stamp}")
-                if set(group) <= assets.keys():
+                if all(assets.get(n, {}).get("state") == "uploaded"
+                       and assets[n].get("size", 0) > 0 for n in group):
                     complete.append((stamp, version, group))
         versions = set()
         for _, version, group in sorted(complete, reverse=True):

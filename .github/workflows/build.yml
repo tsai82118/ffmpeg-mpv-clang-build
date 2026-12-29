@@ -9,13 +9,26 @@ on:
         type: choice
         options: [nightly, stable, both]
         default: nightly
+      full_lto_tier:
+        description: Selective Full LTO
+        type: choice
+        options: ['off', auto, '0', '1', '2', '3']
+        default: 'off'
+      pgo_training:
+        description: Train only synthetic PGO profiles for a single channel
+        type: boolean
+        default: false
       publish:
-        description: Publish verified builds from main
+        description: Publish verified builds or the trained profile pair from main
         type: boolean
         default: false
 
 permissions:
   contents: read
+
+env:
+  TRAIN: ${{ inputs.pgo_training || false }}
+  FULL_LTO_TIER: ${{ inputs.full_lto_tier || 'off' }}
 
 concurrency:
   group: full-${{ github.ref }}
@@ -23,9 +36,13 @@ concurrency:
 
 jobs:
   resolve:
+    permissions:
+      contents: read
+      actions: read
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[verify-full]')
     runs-on: ubuntu-24.04
     outputs:
+      cache_mib: ${{ steps.budget.outputs.cache_mib }}
       channels: ${{ steps.meta.outputs.channels }}
       stamp: ${{ steps.meta.outputs.stamp }}
       publish: ${{ steps.meta.outputs.publish }}
@@ -33,6 +50,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - id: budget
+        name: Reserve repository cache capacity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/cache_policy.py budget
       - id: meta
         name: Pin both products and shared dependencies once per channel
         env:
@@ -45,6 +67,10 @@ jobs:
             nightly|stable) channels=("$CHANNEL") ;;
             *) exit 2 ;;
           esac
+          if [[ "$TRAIN" == true && "$CHANNEL" == both ]]; then
+            echo "Training needs a single source channel" >&2
+            exit 2
+          fi
           mkdir /tmp/pins
           for channel in "${channels[@]}"; do
             python3 -u scripts/manifest_tool.py resolve-commits --manifest packages/manifest.json \
@@ -55,6 +81,11 @@ jobs:
             echo "stamp=$(date -u +%Y%m%d-%H%M%S)-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
             echo "publish=$PUBLISH"
           } >> "$GITHUB_OUTPUT"
+      - name: Verify and pin a compatible PGO pair when available
+        if: "!inputs.pgo_training"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_pgo.py restore
       - uses: actions/upload-artifact@v7
         with:
           name: pinned-manifest
@@ -72,6 +103,7 @@ jobs:
         channel: ${{ fromJSON(needs.resolve.outputs.channels) }}
         arch: [x86-64-v3, x86-64]
     env:
+      CACHE_MIB: ${{ needs.resolve.outputs.cache_mib }}
       ARCH: ${{ matrix.arch }}
       CHANNEL: ${{ matrix.channel }}
       STAMP: ${{ needs.resolve.outputs.stamp }}
@@ -111,7 +143,14 @@ jobs:
         with:
           path: /tmp/full-cache
           key: ${{ steps.restore.outputs.cache-primary-key }}
+      - name: Stage only the architecture profile and its provenance
+        if: inputs.pgo_training
+        run: |
+          mkdir /tmp/out/handoff
+          cd /tmp/out
+          cp "pgo-clang-$ARCH.profdata" "pgo-arch-$ARCH.json" revisions.json handoff/
       - name: Check packaged revisions and full runtime reports
+        if: "!inputs.pgo_training"
         run: |
           args=()
           if [[ "$PUBLISH" == true ]]; then args+=(--publish); fi
@@ -139,18 +178,7 @@ jobs:
           CHANNELS: ${{ needs.resolve.outputs.channels }}
           STAMP: ${{ needs.resolve.outputs.stamp }}
           PUBLISH: ${{ needs.resolve.outputs.publish }}
-        run: |
-          set -euo pipefail
-          args=()
-          if [[ "$PUBLISH" == true ]]; then args+=(--publish); fi
-          for channel in $(jq -r '.[]' <<< "$CHANNELS"); do
-            mkdir "/tmp/dist/$channel"
-            for arch in x86-64-v3 x86-64; do
-              mv "/tmp/dist/build-$channel-$arch" "/tmp/dist/$channel/$arch"
-            done
-            python3 scripts/full_build.py --root "/tmp/dist/$channel" --stamp "$STAMP" \
-              --pin "/tmp/dist/pinned-manifest/$channel.json" --builder "$GITHUB_SHA" "${args[@]}"
-          done
+        run: bash scripts/ci-dist.sh verify
 
   publish:
     needs: [resolve, build, verify]
@@ -171,16 +199,7 @@ jobs:
           CHANNELS: ${{ needs.resolve.outputs.channels }}
           STAMP: ${{ needs.resolve.outputs.stamp }}
           PUBLISH: ${{ needs.resolve.outputs.publish }}
-        run: |
-          set -euo pipefail
-          for channel in $(jq -r '.[]' <<< "$CHANNELS"); do
-            mkdir "/tmp/dist/$channel"
-            for arch in x86-64-v3 x86-64; do
-              mv "/tmp/dist/build-$channel-$arch" "/tmp/dist/$channel/$arch"
-            done
-            python3 scripts/publish_release.py --root "/tmp/dist/$channel" \
-              --pin "/tmp/dist/pinned-manifest/$channel.json" --stamp "$STAMP"
-          done
+        run: bash scripts/ci-dist.sh publish
 
   cleanup:
     needs: [resolve, build, verify, publish]

@@ -29,6 +29,17 @@ case "$PKG_NAME" in
         ;;
     svt-av1) cross_cmake -DBUILD_APPS=OFF -DSVT_AV1_LTO=OFF ;;
     aom) cross_cmake -DENABLE_DOCS=OFF -DENABLE_EXAMPLES=OFF -DENABLE_TESTS=OFF -DENABLE_TOOLS=OFF ;;
+    vpx)
+        # VP9 is an input to the mandatory synthetic PGO decode workload.
+        cd "$BUILD_DIR"
+        CONF=1 CROSS="$TARGET_ARCH-" CC="$TARGET_ARCH-clang" CXX="$TARGET_ARCH-clang++" \
+            "$SRC_DIR/configure" --target=x86_64-win64-gcc --prefix="$PREFIX" --as=nasm \
+            --enable-static --disable-shared --enable-vp9-highbitdepth --disable-examples \
+            --disable-tools --disable-docs --disable-unit-tests --disable-libyuv
+        # The archive still holds LLVM bitcode. Only strip final PE binaries.
+        make -j "$JOBS" HAVE_GNU_STRIP=no
+        make HAVE_GNU_STRIP=no install
+        ;;
     dav1d) cross_meson -Denable_tools=false -Denable_tests=false -Denable_docs=false ;;
     rav1e) cross_cargo --no-default-features --features capi,asm,threading ;;
     vvenc) cross_cmake -DVVENC_LIBRARY_ONLY=ON -DVVENC_WARNINGS_AS_WERROR=OFF ;;

@@ -27,7 +27,29 @@ def stale_ids(rows, ref, run_id, attempt):
     return [cache_id for key, cache_id in prior if key in current]
 
 
+def budget_mib(used):
+    # Reserve 1 GB for other workflows and archive overhead. Four builders
+    # may finish simultaneously. Existing generations still count until cleanup.
+    if type(used) is not int or used < 0:
+        return 0
+    return min(900, max(0, 9_000_000_000 - used) // (4 * 1024**2))
+
+
+def plan_budget():
+    endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/cache/usage"
+    try:
+        usage = json.loads(subprocess.check_output(["gh", "api", endpoint]))
+        limit = budget_mib(usage["active_caches_size_in_bytes"])
+    except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError):
+        print("[cache] Unable to determine repository usage. Skip saving this generation.")
+        limit = 0
+    print(f"[cache] per-builder limit={limit} MiB")
+    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+        print(f"cache_mib={limit}", file=out)
+
+
 def bound(root):
+    limit = min(900, int(os.environ.get("CACHE_MIB") or 0)) * 1024**2
     # Re-download extracted crates. Retain registry archives and git databases.
     cargo = root / "cargo"
     for folder in (cargo / "registry/src", cargo / "git/checkouts"):
@@ -37,11 +59,11 @@ def bound(root):
         if folder is not None and folder.is_dir():
             shutil.rmtree(folder)
         size = sum(p.stat().st_size for p in root.rglob("*") if not p.is_symlink() and p.is_file())
-        if size <= 900 * 1024**2:
+        if size <= limit:
             break
     print(f"[cache] bytes={size}")
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-        print(f"save={str(0 < size <= 900 * 1024**2).lower()}", file=out)
+        print(f"save={str(0 < size <= limit).lower()}", file=out)
 
 
 def prune():
@@ -54,9 +76,11 @@ def prune():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["prune"]:
+    if sys.argv[1:] == ["budget"]:
+        plan_budget()
+    elif sys.argv[1:] == ["prune"]:
         prune()
     elif sys.argv[1:] == ["bound", "/tmp/full-cache"]:
         bound(Path(sys.argv[2]))
     else:
-        raise SystemExit("Expected prune or bound /tmp/full-cache")
+        raise SystemExit("Expected budget, prune or bound /tmp/full-cache")

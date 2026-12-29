@@ -774,6 +774,7 @@ class ComplianceAndResourceTests(unittest.TestCase):
         ld = engine.split("<<LD_EOF")[1].split("LD_EOF")[0]
         self.assertIn("-Xlink=-opt:lldltopartitions=1", ld)
         self.assertIn("terminal_build.py", ld)
+        self.assertIn('!= *" -fno-lto "*', engine)
         self.assertEqual(engine.count("lldltopartitions="), 1)
         for flag in ("--full-lto-tier", "--full-lto-c-pkgs", "--full-lto-rust-pkgs", "-flto=full",
                      "-fno-profile-generate", "win32-console-wrapper.c", "--require-avx2", "verify-manifest"):
@@ -1444,7 +1445,7 @@ class FullBuildTests(unittest.TestCase):
             self.assertEqual(len(self.manifest["profiles"]["minimal"]), 17)
             self.assertLess(set(self.manifest["profiles"]["minimal"]), set(order))
             self.assertEqual(set(order), set(self.manifest["packages"]))
-            self.assertTrue({"x264", "x265", "rav1e", "vmaf", "vvenc", "vvdec", "lcevcdec", "liblc3",
+            self.assertTrue({"x264", "x265", "vpx", "rav1e", "vmaf", "vvenc", "vvdec", "lcevcdec", "liblc3",
                              "libvpl", "librsvg", "lilv", "cairo", "whisper", "opencolorio", "opencl-icd",
                              "chromaprint", "libcdio-paranoia", "libflite", "liblensfun", "librist",
                              "libzmq", "librabbitmq", "libcaca", "libqrencode", "libquirc", "libvidstab",
@@ -1455,7 +1456,7 @@ class FullBuildTests(unittest.TestCase):
         script = (REPO_ROOT / "scripts.d/80-ffmpeg.sh").read_text()
         for feature in ("gmp libcurl frei0r ladspa opencl libvidstab libqrencode libquirc chromaprint "
                         "librist libzmq librabbitmq libcaca libcdio libflite lv2 cairo liblensfun librsvg "
-                        "libopencolorio whisper libvmaf libvvdec liblcevc-dec libx264 libx265 librav1e").split():
+                        "libopencolorio whisper libvmaf libvvdec liblcevc-dec libx264 libx265 libvpx librav1e").split():
             self.assertIn(f"--enable-{feature}", script)
         self.assertIn("--bit-depth=all", (REPO_ROOT / "scripts.d/55-video.sh").read_text())
         self.assertIn("-DENABLE_MULTILIB=ON", (REPO_ROOT / "scripts.d/55-video.sh").read_text())
@@ -1523,6 +1524,20 @@ class FullBuildTests(unittest.TestCase):
                 row(4, "x86-64-v3", 2, 0), row(5, "x86-64", 1, ref="refs/heads/main"), row(6, "x86-64", 3)]
         self.assertEqual(cache_policy.stale_ids(rows, "refs/heads/ci", 2, 1), [1])
 
+    def test_shared_cache_capacity(self):
+        import cache_policy
+        self.assertEqual(cache_policy.budget_mib(0), 900)
+        for invalid in (None, -1, 9_000_000_000, 10_000_000_000):
+            self.assertEqual(cache_policy.budget_mib(invalid), 0)
+        usage = 7_000_000_000
+        self.assertLessEqual(usage + 4 * cache_policy.budget_mib(usage) * 1024**2, 9_000_000_000)
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "output"
+            with mock.patch.dict(os.environ, GITHUB_REPOSITORY="example/build", GITHUB_OUTPUT=str(out)), \
+                    mock.patch("subprocess.check_output", side_effect=OSError), mock.patch("builtins.print", wraps=print):
+                cache_policy.plan_budget()
+            self.assertEqual(out.read_text().strip(), "cache_mib=0")
+
     def test_full_workflow_publish_and_smoke_gates(self):
         wf = (REPO_ROOT / ".github/workflows/build.yml").read_text()
         for phrase in ("--profile full", "actions/artifacts/", "always()", "inputs.publish",
@@ -1559,14 +1574,136 @@ class DistributionTests(unittest.TestCase):
         for i, version in enumerate(["n1.0", "n2.0", "n2.0", "n3.0"]):
             groups[i] = release.product_names("ffmpeg", f"{version}-2026010{i+1}-120000-11-1")
         mpv = release.product_names("mpv", "v1.2.3-20260101-120000-11-1")
-        names = {name: {} for name in sum(groups.values(), []) + mpv + ["foreign.zip"]}
+        names = {name: {"state": "uploaded", "size": 1} for name in sum(groups.values(), []) + mpv + ["foreign.zip"]}
         self.assertEqual(set(release.stable_prune(names)), set(groups[0] + groups[1]))
+        names[groups[3][0]]["state"] = "starter"
+        self.assertEqual(set(release.stable_prune(names)), set(groups[1]))
         del names[groups[3][0]]
         self.assertEqual(set(release.stable_prune(names)), set(groups[1]))
         daily = [f"daily-202601{i:02d}-120000-11-1" for i in range(1, 17)]
         others = ["stable", "toolchain-latest", "pgo-latest", "manual", "daily-malformed"]
         rows = [dict(tag_name=t, draft=False) for t in daily + others]
         self.assertEqual(release.daily_prune(rows), daily[:2][::-1])
+
+    def test_release_payload_cross_checks_and_corruption(self):
+        import full_build as full
+        import publish_release as release
+        manifest = REPO_ROOT / "packages/manifest.json"
+        lock = json.loads((REPO_ROOT / "toolchain.lock.json").read_bytes())
+        builder, stamp = "b" * 64, "20261229-030000-43-1"
+        refs = json.loads(manifest.read_bytes())["channels"]["stable"]
+        pin = dict(license="gpl", profile="full", channel="stable", manifest_sha256=full.sha256_file(manifest),
+                   ffmpeg_ref=refs["ffmpeg"]["ref"], ffmpeg_commit="1" * 40,
+                   mpv_ref=refs["mpv"]["ref"], mpv_commit="2" * 64)
+        commits = {p: pin[p + "_commit"] for p in full.PRODUCTS}
+        rev = dict(**pin, verification_complete=True, saved_utc="2026-12-29T02:00:00Z",
+                   repo_sha=builder, toolchain_digest=lock["image_digest"],
+                   revisions={k: v[:12] for k, v in commits.items()}, upstream_commits=commits)
+        pin["packages"] = {name: dict(commit=sha, extra_repos=[]) for name, sha in commits.items()}
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dest = root / "dist"
+            dest.mkdir()
+            for arch in full.ARCHES:
+                folder = root / arch
+                folder.mkdir()
+                (folder / "revisions.json").write_bytes(json.dumps(rev).encode())
+                sums = []
+                for product in full.PRODUCTS:
+                    name = full.archive_name(product, arch, stamp)
+                    path = folder / name
+                    files = ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe") if product == "ffmpeg" else ("mpv.exe", "mpv.com")
+                    report = dict(Package=product, Profile="full", License="gpl", RuntimeVerified=True,
+                                  GccArch=f"clang-{arch}", FFmpegCommit=rev["ffmpeg_commit"],
+                                  ManifestSha256=rev["manifest_sha256"], ToolchainDigest=rev["toolchain_digest"],
+                                  OptimizationProfile="default", HasWave3Parity=True, HasLibvmaf=True,
+                                  X264BitDepthMultilib=True, CuratedShaders={"GlslCount": 25},
+                                  SHA256={key: sha256_bytes(key.encode()) for key in files})
+                    with zipfile.ZipFile(path, "w") as archive:
+                        archive.write(folder / "revisions.json", "revisions.json")
+                        archive.write(REPO_ROOT / "licenses/GPL-3.0.txt", "LICENSE.txt")
+                        archive.writestr("THIRD_PARTY_LICENSES.md", arch)
+                        archive.writestr("build-report.json", json.dumps(report))
+                        for key in files:
+                            archive.writestr(key, key)
+                        if product == "mpv":
+                            for i in range(25):
+                                archive.writestr(f"portable_config/shaders/{i}.glsl", str(i))
+                    sums.append(f"{full.sha256_file(path)}  {name}")
+                (folder / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n")
+                summary = full.inspect_build(folder, arch, stamp)
+                (folder / "summary.json").write_text(json.dumps(summary))
+            with mock.patch("builtins.print"):
+                release.prepare(root, pin, builder, stamp, dest)
+            self.assertEqual(len(list(dest.iterdir())), 12)
+            for product in full.PRODUCTS:
+                names = release.product_names(product, pin[product + "_ref"] + "-" + stamp)
+                sums = (dest / names[-1]).read_text().splitlines()
+                self.assertEqual(sums, [f"{full.sha256_file(dest / name)}  {name}" for name in names[:-1]])
+            summary["mpv"]["sha256"] = "0" * 64
+            (folder / "summary.json").write_text(json.dumps(summary))
+            with mock.patch("builtins.print"), self.assertRaisesRegex(ValueError, "handoff changed"):
+                release.prepare(root, pin, builder, stamp, dest)
+
+    def test_pgo_workflow_uses_both_verified_architectures(self):
+        import ci_pgo
+        import pgo_release as pgo
+        lock = json.loads((REPO_ROOT / "toolchain.lock.json").read_bytes())
+        repo = "example/build"
+        builder = "b" * 64
+        digest = pgo.sha256_file(REPO_ROOT / "packages/manifest.json")
+        commits = {key: "c" * 40 for key in pgo.REQUIRED_HOT_TARGETS}
+        pin = dict(channel="stable", license="gpl", profile="full", manifest_sha256=digest,
+                   packages={k: {"commit": v} for k, v in commits.items()})
+        rev = dict(channel="stable", license="gpl", profile="full", manifest_sha256=digest,
+                   clang_version=lock["clang_version"], toolchain_digest=lock["image_digest"],
+                   verification_complete=True, saved_utc="2026-12-29T00:00:00Z", repo_sha=builder,
+                   ffmpeg_commit=commits["ffmpeg"], upstream_commits=commits,
+                   revisions={k: v[:12] for k, v in commits.items()})
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "pinned-manifest").mkdir()
+            (root / "pinned-manifest/stable.json").write_text(json.dumps(pin))
+            for arch in pgo.VALID_ARCHES:
+                folder = root / f"build-stable-{arch}"
+                folder.mkdir()
+                (folder / "revisions.json").write_text(json.dumps(rev))
+                (folder / f"pgo-clang-{arch}.profdata").write_bytes(arch.encode("ascii"))
+                pgo.describe_profile(folder, arch, REPO_ROOT / "toolchain.lock.json")
+            with mock.patch("builtins.print"):
+                ci_pgo.assemble(root, root / "dist", lock, repo, builder, "stable")
+            self.assertEqual(ci_pgo.verify(root / "dist", lock, repo)["status"], "verified")
+            (root / "dist/pgo-clang-x86-64.profdata").write_bytes(b"corrupt")
+            with self.assertRaises(ValueError):
+                ci_pgo.verify(root / "dist", lock, repo)
+            with mock.patch.dict(os.environ, GITHUB_EVENT_NAME="push", PUBLISH="true", TRAIN="true"), \
+                    mock.patch.object(ci_pgo, "gh") as gh, self.assertRaises(ValueError):
+                ci_pgo.publish(root / "dist", builder)
+            gh.assert_not_called()
+            rev["license"] = "nonfree"
+            (folder / "revisions.json").write_text(json.dumps(rev))
+            with self.assertRaisesRegex(ValueError, "training profile"):
+                ci_pgo.assemble(root, root / "dist", lock, repo, builder, "stable")
+
+    def test_training_codec_inputs_and_publication_boundaries(self):
+        import pgo_train
+        with tempfile.TemporaryDirectory() as td:
+            steps = pgo_train.build_training_steps(Path(td), has_vmaf=True)
+        args = next(argv for label, _, argv in steps if "decode benchmark" in label)
+        self.assertEqual(args.count("-i"), 4)
+        self.assertTrue(any("libvpx-vp9" in argv for _, _, argv in steps))
+        self.assertFalse(any("://" in arg for _, _, argv in steps for arg in argv))
+        for filename in ("verify_build.py", "Verify-WindowsBuild.ps1"):
+            script = (SCRIPTS_DIR / filename).read_text(encoding="utf-8-sig")
+            self.assertIn("libvpx-vp9", script)
+            self.assertIn("--enable-libvpx", script)
+        wf = (REPO_ROOT / ".github/workflows/build.yml").read_text()
+        self.assertIn("inputs.pgo_training", wf)
+        self.assertIn("needs.verify.result == 'success'", wf)
+        self.assertIn("ci_pgo.py restore", wf)
+        self.assertIn("ci-dist.sh publish", wf)
+        self.assertEqual(wf.count("actions/upload-artifact@"), wf.count("retention-days: 1"))
+        self.assertNotIn("--clobber", (SCRIPTS_DIR / "publish_release.py").read_text())
 
     def test_failed_release_never_prunes(self):
         import publish_release as release
