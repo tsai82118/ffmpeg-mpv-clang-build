@@ -150,10 +150,47 @@ class RepoPolicyTests(unittest.TestCase):
                     continue
                 self.assertEqual(res.returncode, 0, f"bash -n failed for {sh_path.name}: {res.stderr or res.stdout}")
 
+    def test_selective_lto_trials(self):
+        import bench_codecs as bench
+        import lto_trial
+
+        self.assertEqual(bench.parse_run("frame=2\nframe=9\nprogress=end\n", "bench: rtime=0.085s", 9), 0.085)
+        for out, err in (("frame=8\nprogress=end", "rtime=1s"), ("frame=9", "rtime=1s"),
+                         ("frame=9\nprogress=end", "rtime=0s"), ("frame=9\nprogress=end", "")):
+            with self.assertRaises(ValueError):
+                bench.parse_run(out, err, 9)
+        with mock.patch.object(bench, "run", return_value=(2, "")) as run, mock.patch("builtins.print"):
+            bench.compare(("ref", "candidate"), None, "test", [], 10, 2)
+            self.assertEqual([call.args[0] for call in run.call_args_list], ["ref", "candidate", "candidate", "ref"])
+        with tempfile.TemporaryDirectory() as tmp:
+            src, ref = Path(tmp) / "full.zip", Path(tmp) / "ref.zip"
+            digest = hashlib.sha256(b"exe").hexdigest()
+            report = dict(RuntimeVerified=True, Profile="full", Package="ffmpeg", License="gpl",
+                          SHA256={"ffmpeg.exe": digest})
+            with zipfile.ZipFile(src, "w") as archive:
+                archive.writestr("build-report.json", json.dumps(report))
+                archive.writestr("revisions.json", "{}")
+                for name in ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe", "LICENSE.txt", "LICENSES/package/COPYING"):
+                    archive.writestr(name, b"exe")
+            lto_trial.reference(src, ref)
+            with zipfile.ZipFile(ref) as archive:
+                self.assertEqual(set(archive.namelist()), {"ffmpeg.exe", "build-report.json", "revisions.json",
+                                                           "LICENSE.txt", "LICENSES/package/COPYING", "SHA256SUMS.txt"})
+                self.assertEqual(archive.read("SHA256SUMS.txt"), f"{digest}  ffmpeg.exe\n".encode())
+            self.assertEqual(bench.extract(ref, Path(tmp) / "check")[1], report)
+        wf = (REPO_ROOT / ".github/workflows/lto-bench.yml").read_text()
+        for text in ("branches: [ci/m2-m3]", "[bench-lto]", "tier: ['0', '1', '2', '3']",
+                     "arch: [x86-64-v3, x86-64]", "bench_codecs.py", "--network none", "always()"):
+            self.assertIn(text, wf)
+        self.assertNotIn("actions/cache", wf)
+        self.assertNotIn("contents: write", wf)
+        self.assertEqual(wf.count("actions/upload-artifact@"), wf.count("retention-days: 1"))
+
     def test_workflows_yaml_and_structure(self) -> None:
         wf_files = sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
         tmpl_files = sorted((REPO_ROOT / ".github" / "ISSUE_TEMPLATE").glob("*.yml"))
-        self.assertEqual({p.name for p in wf_files}, {"build.yml", "check-updates.yml", "m1-build.yml", "toolchain.yml", "toolchain-watch.yml"})
+        self.assertEqual({p.name for p in wf_files}, {"build.yml", "check-updates.yml", "lto-bench.yml",
+                                                      "m1-build.yml", "toolchain.yml", "toolchain-watch.yml"})
 
         try:
             import yaml  # type: ignore

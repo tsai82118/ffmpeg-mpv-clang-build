@@ -8,6 +8,8 @@
 
 ## 目前里程碑狀態 / Milestone Roadmap
 
+**概念驗證已通過。** [完整 CI #4](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52501306838) 已驗證 stable 與 nightly 在 x86-64-v3、x86-64 的 FFmpeg 和 mpv 完整產品。stable 另在本機通過雙架構 Tier 0 合成 PGO 訓練、回用和 Windows 原生驗收。這些結果來自測試分支，尚未合併 main 或發佈產品 Release。
+
 | Milestone | Scope | Status |
 |---|---|---|
 | **M0** | Repository scaffold (SHA-256 Git), standalone MIT toolchain builder (latest stable), **2-stage Host Clang IR PGO** (3-job split workflow), dynamic latest-stable `sccache` (`.sha256` verified), GHCR container image, version-free `toolchain-latest` `.tar.zst` release, compliance/verification/PGO utilities, offline test suite | **Complete (`toolchain-latest` + public GHCR + `toolchain.lock.json`)** |

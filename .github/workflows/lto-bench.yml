@@ -1,0 +1,180 @@
+name: Selective LTO benchmark
+on:
+  push:
+    branches: [ci/m2-m3]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CHANNEL: stable
+
+jobs:
+  pin:
+    if: contains(github.event.head_commit.message, '[bench-lto]')
+    runs-on: ubuntu-24.04
+    outputs:
+      stamp: ${{ steps.meta.outputs.stamp }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: meta
+        run: |
+          mkdir /tmp/pins
+          python3 -u scripts/manifest_tool.py resolve-commits --manifest packages/manifest.json \
+            --profile full --channel stable --license gpl --out /tmp/pins/stable.json
+          echo "stamp=$(date -u +%Y%m%d-%H%M%S)-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pinned-manifest
+          path: /tmp/pins
+          if-no-files-found: error
+          retention-days: 1
+
+  seed:
+    needs: pin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86-64-v3, x86-64]
+        role: [thin, train]
+    env:
+      ARCH: ${{ matrix.arch }}
+      STAMP: ${{ needs.pin.outputs.stamp }}
+      FULL_LTO_TIER: ${{ matrix.role == 'train' && '0' || 'off' }}
+      TRAIN: ${{ matrix.role == 'train' }}
+      USE_PGO: 'false'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Identify runner and free unused SDK space
+        run: |
+          python3 -B scripts/build_metrics.py runner
+          printf '%s\n' /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup |
+            xargs -P 2 -n 1 sudo rm -rf --
+          df -h /tmp
+      - uses: actions/download-artifact@v8
+        with:
+          name: pinned-manifest
+          path: /tmp/pins
+      - name: Cold reference or synthetic training
+        run: python3 -u scripts/lto_trial.py build
+      - uses: actions/upload-artifact@v7
+        if: matrix.role == 'train'
+        with:
+          name: build-stable-${{ matrix.arch }}
+          path: /tmp/out/handoff
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        if: matrix.role == 'thin'
+        with:
+          name: ref-${{ matrix.arch }}
+          path: /tmp/reference.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  pair:
+    needs: seed
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: build-stable-*
+          path: /tmp/dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: pinned-manifest
+          path: /tmp/dist/pinned-manifest
+      - name: Verify the shared profile pair against the stable pins
+        run: python3 scripts/lto_trial.py pair
+      - uses: actions/upload-artifact@v7
+        with:
+          name: profiles
+          path: /tmp/pair
+          if-no-files-found: error
+          retention-days: 1
+
+  trial:
+    needs: [pin, pair]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86-64-v3, x86-64]
+        tier: ['0', '1', '2', '3']
+        pgo: [true]
+        include:
+          - {arch: x86-64-v3, tier: 'off', pgo: true}
+          - {arch: x86-64-v3, tier: '0', pgo: false}
+          - {arch: x86-64-v3, tier: '1', pgo: false}
+          - {arch: x86-64-v3, tier: '2', pgo: false}
+          - {arch: x86-64-v3, tier: '3', pgo: false}
+    env:
+      ARCH: ${{ matrix.arch }}
+      STAMP: ${{ needs.pin.outputs.stamp }}
+      FULL_LTO_TIER: ${{ matrix.tier }}
+      TRAIN: 'false'
+      USE_PGO: ${{ matrix.pgo }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Identify runner and free unused SDK space
+        run: |
+          python3 -B scripts/build_metrics.py runner
+          printf '%s\n' /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup |
+            xargs -P 2 -n 1 sudo rm -rf --
+          df -h /tmp
+      - uses: actions/download-artifact@v8
+        with:
+          name: pinned-manifest
+          path: /tmp/pins
+      - uses: actions/download-artifact@v8
+        if: matrix.pgo
+        with:
+          name: profiles
+          path: /tmp/pins/profiles
+      - name: Cold full build, Wine checks and ZIP validation
+        run: python3 -u scripts/lto_trial.py build
+      - uses: actions/download-artifact@v8
+        with:
+          name: ref-${{ matrix.arch }}
+          path: /tmp/ref
+      - name: Compare Windows codecs against ThinLTO on this runner
+        run: |
+          image=$(jq -er '.image_repo + "@" + .image_digest' toolchain.lock.json)
+          docker run --rm --network none -v "$GITHUB_WORKSPACE:/src:ro" \
+            -v /tmp/ref:/ref:ro -v /tmp/out:/out:ro "$image" \
+            python3 -Bu /src/scripts/bench_codecs.py /ref/reference.zip \
+            "/out/ffmpeg-gpl-win64-clang-$ARCH-cfg-$STAMP.zip"
+
+  cleanup:
+    needs: [pin, seed, pair, trial]
+    if: always() && needs.pin.result != 'skipped'
+    permissions:
+      actions: write
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Remove only this run's temporary handoffs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            --jq '.artifacts[].id')
+          for id in $ids; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done

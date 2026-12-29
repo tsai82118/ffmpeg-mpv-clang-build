@@ -1334,6 +1334,9 @@
       "stage": "scripts.d/66-filters.sh",
       "source_type": "tarball",
       "url": "https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz",
+      "mirrors": [
+        "https://mirrors.kernel.org/gnu/gmp/gmp-6.3.0.tar.xz"
+      ],
       "sha256": "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898",
       "license": "LGPL-3.0-or-later",
       "depends": [],
@@ -1356,6 +1359,9 @@
       "stage": "scripts.d/66-filters.sh",
       "source_type": "tarball",
       "url": "https://ftp.gnu.org/gnu/libcdio/libcdio-2.1.0.tar.bz2",
+      "mirrors": [
+        "https://mirrors.kernel.org/gnu/libcdio/libcdio-2.1.0.tar.bz2"
+      ],
       "sha256": "8550e9589dbd594bfac93b81ecf129b1dc9d0d51e90f9696f1b2f9b2af32712b",
       "license": "GPL-3.0-or-later",
       "depends": [],
@@ -1366,6 +1372,9 @@
       "stage": "scripts.d/66-filters.sh",
       "source_type": "tarball",
       "url": "https://ftp.gnu.org/gnu/libcdio/libcdio-paranoia-10.2+2.0.2.tar.bz2",
+      "mirrors": [
+        "https://mirrors.kernel.org/gnu/libcdio/libcdio-paranoia-10.2+2.0.2.tar.bz2"
+      ],
       "sha256": "186892539dedd661276014d71318c8c8f97ecb1250a86625256abd4defbf0d0c",
       "license": "GPL-3.0-or-later",
       "depends": [
