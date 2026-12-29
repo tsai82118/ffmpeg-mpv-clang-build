@@ -15,7 +15,13 @@
 | **M0** | Repository scaffold (SHA-256 Git), standalone MIT toolchain builder (latest stable), **2-stage Host Clang IR PGO** (3-job split workflow), dynamic latest-stable `sccache` (`.sha256` verified), GHCR container image, version-free `toolchain-latest` `.tar.zst` release, compliance/verification/PGO utilities, offline test suite | **Complete (`toolchain-latest` + public GHCR + `toolchain.lock.json`)** |
 | **M1** | Clean-room Shell-stage build engine (`scripts.d/*.sh` + `packages/manifest.json`) with minimal `ffmpeg.exe` + `mpv.exe` passing dual-arch `GUARD_CF` verification | **Minimal verified on nightly and stable, both architectures** |
 | **M2** | Full codec/filter parity (Wave 1/1b/2/VMAF/Wave 3), 25 curated license-audited GLSL shaders, and declarative update watcher | [Full CI passed on nightly and stable, both architectures](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52501306838) |
-| **M3** | Selective Full LTO, target-side pure GPLv3 synthetic `lavfi` PGO (`pgo-latest`), resource auto-tuning & cache hygiene | Stable Tier 0 training and profile reuse verified locally on both architectures. Publication and cutover pending. |
+| **M3** | Selective Full LTO, target-side pure GPLv3 synthetic `lavfi` PGO (`pgo-latest`), resource auto-tuning & cache hygiene | [Stable benchmark passed all 20 jobs](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52607235384). ThinLTO and Tiers 0–3 verified. Publication and cutover pending. |
+
+### M3 實測結論
+
+**GitHub Free 日常建置建議維持 ThinLTO（`full_lto_tier=off`）。** 兩個架構共完成 15 組完整冷建置、30 個 ZIP 與兩組 PGO 訓練。13 組候選各與同機 ThinLTO 交替實測 H.264、HEVC、AV1 和 VP9，另在 Windows 原生環境複測 v3。
+
+若優先縮小下載量且已有相容的訓練資料，可選 **Tier 2 + PGO**。相對 ThinLTO，v3 與 baseline 的 ZIP 合計各小 2.73% 和 2.97%，峰值記憶體各增加約 45% 和 42%，八項吞吐量平均各提升 0.62% 和 1.78%。Tier 3 + PGO 在兩個架構都只再省不到 1 MiB。詳見[各組建置時間、峰值記憶體、成品大小、逐項 fps 和量測限制](docs/m3-lto.md)。
 
 ---
 
