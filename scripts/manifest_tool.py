@@ -415,7 +415,8 @@ def _load_pinned(path: Path) -> dict[str, Any]:
     return data
 
 
-def _fetch_git_repo(repo_url: str, ref: str, commit: str, dest: Path, *, submodules: bool = False) -> None:
+def _fetch_git_repo(repo_url: str, ref: str, commit: str, dest: Path, *,
+                    submodules: bool = False, sparse_dir: str | None = None) -> None:
     if not GIT_SHA_RE.fullmatch(commit):
         raise ManifestError(f"Invalid pinned commit SHA for {repo_url}: {commit!r}")
     if dest.exists():
@@ -448,7 +449,11 @@ def _fetch_git_repo(repo_url: str, ref: str, commit: str, dest: Path, *, submodu
     if not fetched:
         raise ManifestError(f"Failed to fetch {repo_url} @ {commit} ({ref}): {last_err}")
 
-    _run_git(["checkout", "--detach", "FETCH_HEAD"], cwd=dest)
+    if sparse_dir:
+        # Cone mode retains the root license. Set it before checkout so that
+        # blob:none does not lazily download the entire AMF samples tree.
+        _run_git(["sparse-checkout", "set", "--cone", sparse_dir], cwd=dest)
+    _run_git(["checkout", "--detach", "FETCH_HEAD"], cwd=dest, timeout=300)
     actual = _run_git(["rev-parse", "HEAD"], cwd=dest).strip().lower()
     if actual != commit.lower():
         # Attempt unshallowing fallback once only when remote returned a newer tip for a mutable ref.
@@ -566,6 +571,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
             entry["commit"],
             args.dest,
             submodules=bool(entry.get("submodules", False)),
+            sparse_dir="amf/public/include" if args.package == "amf" else None,
         )
     elif entry["source_type"] == "tarball":
         _fetch_tarball(entry["url"], entry.get("mirrors", []), entry["sha256"], args.dest)

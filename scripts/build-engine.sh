@@ -408,7 +408,13 @@ SKIP_OPT=""
 LLD_GC=""
 LTO_OPT=""
 if [[ "\${CONF:-0}" == "1" ]]; then
-    SKIP_OPT="-O0 --lto-O0 --lto-CGO0 --no-gc-sections --no-guard-cf --build-id=none"
+    # Fast instruction selection aborts on FreeType's Full LTO blend parser
+    # in the FT_Init_FreeType link probe. Keep product code generation at O3.
+    probe_cgo=0
+    if [[ "$AUTO_FULL_LTO_TIER" == [23] && ( " \$* " == *" -lfreetype "* || " \$* " == *libfreetype.a* ) ]]; then
+        probe_cgo=1
+    fi
+    SKIP_OPT="-O0 --lto-O0 --lto-CGO\$probe_cgo --no-gc-sections --no-guard-cf --build-id=none"
 else
     FLAGS="\$FLAGS -O3 --lto-O3 --lto-CGO3 -s -Xlink=-release --no-guard-longjmp --guard-cf"
     if [[ "$AUTO_FULL_LTO_PARTITIONS" == 1 ]]; then

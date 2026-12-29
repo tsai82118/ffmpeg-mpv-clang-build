@@ -812,6 +812,11 @@ class ComplianceAndResourceTests(unittest.TestCase):
         engine = (SCRIPTS_DIR / "build-engine.sh").read_text()
         ld = engine.split("<<LD_EOF")[1].split("LD_EOF")[0]
         self.assertIn("-Xlink=-opt:lldltopartitions=1", ld)
+        probe, product = ld.split("else", 1)
+        for token in ("[23]", "-lfreetype", "libfreetype.a", "probe_cgo=1", "--lto-O0 --lto-CGO"):
+            self.assertIn(token, probe)
+        self.assertIn("--lto-O3 --lto-CGO3", product)
+        self.assertNotIn("probe_cgo", product)
         self.assertIn("terminal_build.py", ld)
         self.assertIn('!= *" -fno-lto "*', engine)
         self.assertEqual(engine.count("lldltopartitions="), 1)
@@ -1540,6 +1545,31 @@ class FullBuildTests(unittest.TestCase):
         self.assertIn('"$TARGET_ARCH-nm" -g "$PREFIX/lib/libaribcaption.a"', caption)
         self.assertIn("MD5_(Init|Update|Final)$", caption)
         self.assertNotIn("--allow-multiple-definition", recipe)
+
+    def test_amf_checkout_fetches_header_cone_and_verifies_head(self):
+        import manifest_tool as manifest
+
+        entry = {"source_type": "git", "repo": "https://example.org/sample.git",
+                 "ref": "master", "commit": "d" * 64}
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("amf", "libvpl"):
+                pin = {"packages": {name: entry}}
+                args = mock.Mock(package=name, dest=Path(tmp) / name)
+                with mock.patch.object(manifest, "_load_pinned", return_value=pin), \
+                     mock.patch.object(manifest, "_run_git", return_value=entry["commit"]) as git:
+                    self.assertEqual(manifest.cmd_fetch(args), 0)
+                    calls = [call.args[0] for call in git.call_args_list]
+                    cone = ["sparse-checkout", "set", "--cone", "amf/public/include"]
+                    checkout = ["checkout", "--detach", "FETCH_HEAD"]
+                    if name == "amf":
+                        self.assertLess(calls.index(cone), calls.index(checkout))
+                    else:
+                        self.assertNotIn(cone, calls)
+                    self.assertEqual(calls[-1], ["rev-parse", "HEAD"])
+                with mock.patch.object(manifest, "_load_pinned", return_value=pin), \
+                     mock.patch.object(manifest, "_run_git", return_value="e" * 64):
+                    with self.assertRaisesRegex(manifest.ManifestError, "Fetched commit mismatch"):
+                        manifest.cmd_fetch(args)
 
     def test_win64_abi_and_shallow_version_generation(self):
         video = (REPO_ROOT / "scripts.d/55-video.sh").read_text().split("    x265)")[0]
