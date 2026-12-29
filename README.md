@@ -1,6 +1,6 @@
 # FFmpeg + mpv Windows x64 Clean-Room Monorepo (LLVM/Clang + 2-Stage IR PGO + GUARD_CF)
 
-版本無關的 **Clean-Room MIT Monorepo**（遠端 Git 採 **SHA-256 object format**，64 碼 commit SHA），以 **零外部第三方建置配方倉依賴** 的方式持續追蹤 **latest stable** 工具鏈：**LLVM/Clang（2-stage Host IR PGO）＋ MinGW-w64 雙架構 sysroots（`x86-64-v3` 與 `x86-64`，全鏈路 `GUARD_CF`）＋ 預編 `libclang_rt.profile` ＋ Rust stable / `cargo-c` ＋ `sccache`**，並於後續里程碑以宣告式 **Shell stages（`scripts.d/*.sh` + `packages/manifest.json`）** 建置可公開分發之 **GNU GPL-3.0-or-later** `ffmpeg.exe` / `mpv.exe`。
+版本無關的 **Clean-Room MIT Monorepo**（遠端 Git 採 **SHA-256 object format**，64 碼 commit SHA），以 **零外部第三方建置配方倉依賴** 的方式持續追蹤 **latest stable** 工具鏈：**LLVM/Clang（2-stage Host IR PGO）＋ MinGW-w64 雙架構 sysroots（`x86-64-v3` 與 `x86-64`，全鏈路 `GUARD_CF`）＋ 預編 `libclang_rt.profile` ＋ Rust stable / `cargo-c` ＋ `sccache`**，並以宣告式 **Shell stages（`scripts.d/*.sh` + `packages/manifest.json`）** 建置可公開分發之 **GNU GPL-3.0-or-later** `ffmpeg.exe` / `mpv.exe`。
 
 > Version-agnostic clean-room MIT monorepo (Git **SHA-256** object format) continuously tracking **latest stable** **LLVM/Clang (2-stage Host IR PGO)**, **MinGW-w64**, **Rust stable**, **cargo-c**, and **sccache** to publish a GHCR container image, version-free `.tar.zst` archives, pre-trained Host Clang IR PGO profile (`clang-host-pgo.profdata`), and (starting in M1) declarative Shell-stage GPLv3 Windows x64 builds of **FFmpeg** and **mpv**.
 
@@ -12,8 +12,8 @@
 |---|---|---|
 | **M0** | Repository scaffold (SHA-256 Git), standalone MIT toolchain builder (latest stable), **2-stage Host Clang IR PGO** (3-job split workflow), dynamic latest-stable `sccache` (`.sha256` verified), GHCR container image, version-free `toolchain-latest` `.tar.zst` release, compliance/verification/PGO utilities, offline test suite | **Complete (`toolchain-latest` + public GHCR + `toolchain.lock.json`)** |
 | **M1** | Clean-room Shell-stage build engine (`scripts.d/*.sh` + `packages/manifest.json`) with minimal `ffmpeg.exe` + `mpv.exe` passing dual-arch `GUARD_CF` verification | **Minimal verified on nightly and stable, both architectures** |
-| **M2** | Full codec/filter parity (Wave 1/1b/2/VMAF/Wave 3), 25 curated license-audited GLSL shaders, and declarative update watcher | Full build in validation |
-| **M3** | Selective Full LTO, target-side pure GPLv3 synthetic `lavfi` PGO (`pgo-latest`), resource auto-tuning & cache hygiene | Training and cutover checks in progress |
+| **M2** | Full codec/filter parity (Wave 1/1b/2/VMAF/Wave 3), 25 curated license-audited GLSL shaders, and declarative update watcher | [Full CI passed on nightly and stable, both architectures](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52501306838) |
+| **M3** | Selective Full LTO, target-side pure GPLv3 synthetic `lavfi` PGO (`pgo-latest`), resource auto-tuning & cache hygiene | Stable Tier 0 training and profile reuse verified locally on both architectures. Publication and cutover pending. |
 
 ---
 
@@ -41,7 +41,7 @@
 
 ## 雙軌發佈與保留策略 / Dual-Track Release & Retention Policy (M1+)
 
-本專案自 M1–M3 起採 **方案 A（雙軌解耦發佈）**，`packages/manifest.json` 將底層穩定相依套件（`libs`）與兩個獨立發佈頻道分離：
+本專案自 M1–M3 起採 **方案 A（雙軌解耦發佈）**，`packages/manifest.json` 將底層穩定相依套件（`packages`）與兩個獨立發佈頻道分離：
 
 - **Daily / Nightly 頻道（GitHub `Latest`）**：追蹤 FFmpeg `master` 與 mpv `master`；GitHub Release 的 `Latest` 標記固定指向最新 Daily 建置，保留最新 14 個日常版本，清理流程絕不刪除 `stable`、`toolchain-latest` 或 `pgo-latest`。
 - **Stable 頻道（`stable` tag，`--latest=false`）**：各產品獨立追蹤穩定版標籤，現階段手動選擇發佈時機，將 **FFmpeg 穩定版（`nX.Y(.Z)`）** 與 **mpv 穩定版（`vX.Y.Z`）** 的版本分別鎖定，mpv 使用同次建置的 FFmpeg 靜態庫。
@@ -57,7 +57,7 @@
 |---|---|
 | M2a | 依 manifest 的相依順序建置 Wave 1／1b／2、Rust 和 VMAF。保留 x264 8+10-bit、x265 8+10+12-bit 及 VMAF 內建模型檢查。 |
 | M2b | 加入 Wave 3 的 21 項功能。在 Wine 驗證註冊與合成輸出，再重驗 ZIP、PE、授權及雜湊。 |
-| M2c | mpv 內附 25 支預設關閉的 GLSL。比對兩個架構的 shader 雜湊與來源。[`check-updates.yml`](.github/workflows/check-updates.yml) 每日輸出 JSON 和 Markdown，僅報告候選更新。 |
+| M2c | mpv 內附 25 支預設關閉的 GLSL。比對兩個架構的 shader 雜湊與來源。[`check-updates.yml`](.github/workflows/check-updates.yml) 進入預設分支後每日輸出 JSON 和 Markdown，僅報告候選更新。 |
 | M3a | `full_lto_tier` 預設 `off`，保留 ThinLTO。可選 `auto` 或 `0` 到 `3`。每包的 `build-report.json` 記錄實際選用的套件。Windows 連結器依鎖定與即時記憶體狀況控制併發。 |
 | M3b | 選定單一頻道並開啟 `pgo_training`。僅用 `gplv3-synthetic-lavfi` 訓練 x265、VMAF、libplacebo、FFmpeg、mpv。v3 先查 AVX2。驗證兩架構的來源、工具鏈、大小和雜湊後才可發佈 `pgo-latest`。一般建置會檢查並使用七天內的相容資料。 |
 | M3c | 每個頻道與架構的 ccache、sccache 和 Cargo 合計上限 900 MiB。四路分攤 repo 目前用量距 9 GB 的剩餘額度，無法取得用量時跳過儲存。快取寫入成功後只清理同一分支的舊世代。交接 artifact 保留 1 天並在流程結束時清除。 |
@@ -66,11 +66,16 @@
 
 ### 從舊建置切換前
 
-- [ ] 完成兩個頻道各兩個架構的完整 CI，逐一核對 `build-report.json`、跨架構來源與 25 支 shader。
-- [ ] 在支援對應指令集的 Windows 電腦上，對各 ZIP 執行下列驗收。指令中的變數為 ZIP 路徑。
-- [ ] 驗證合成 PGO 訓練、兩份 `pgo-clang-<arch>.profdata`、`SHA256SUMS-pgo.txt`、`pgo-metadata.json` 與日後建置的回用結果。
-- [ ] 核對兩產品的 GPLv3 全文、第三方授權及來源清單。測試上傳失敗時保留舊版，並核對 daily 14 版、stable 每產品兩版與保護標籤。
-- [ ] 查核整個 repo 的快取使用量與交接檔清理結果。完成驗收並取得正式切換授權後，才移轉排程及發佈入口。
+以下紀錄對應 [`43a917d` 的非發佈 CI](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52501306838)。後續版本應依相同項目重新驗收。
+
+- [x] 兩頻道各兩個架構通過完整 CI。每路通過 17 項 Wine 合成測試與 ZIP 複驗，跨架構比對來源紀錄和 25 支 shader 的雜湊。
+- [x] 在 Windows 原生環境驗收本機 stable 的 v3 ThinLTO 版，以及 v3 和 baseline 的 Tier 0 PGO 版，共 6 個 ZIP。Nightly 的兩路驗收使用 CI Wine。
+- [x] 本機 stable 的兩個架構各完成 14 項合成訓練。核對兩份 `pgo-clang-<arch>.profdata`、`SHA256SUMS-pgo.txt`、`pgo-metadata.json` 與 `revisions-pgo.json`，再用各自的 profile 重編五個訓練目標並驗證兩種產品。
+- [x] 本機比對 GPLv3、第三方文件與來源清單，模擬 stable 每產品 6 個檔案的封裝。離線測試涵蓋 daily 14 版、stable 每產品兩版、保護標籤與上傳失敗時保留舊版。
+- [x] 非發佈 CI 完成後，該次執行的 artifact 數量為 0。測試分支只保留四路最新快取，全 repo 用量低於 10 GB。
+- [ ] 取得正式切換授權後，再移轉排程與發佈入口。實際發佈時核對遠端檔案雜湊、`Latest` 指向、各產品版本保留及 `pgo-latest` 下載回用結果。
+
+在支援對應指令集的 Windows 主機上，將下列變數設為產品 ZIP 路徑再驗收。
 
 ```powershell
 .\scripts\Verify-WindowsBuild.ps1 -Target $FfmpegZip -License gpl -Package ffmpeg -Profile full
@@ -150,7 +155,7 @@ docker pull ghcr.io/tsai82118/ffmpeg-mpv-clang-build/toolchain:latest
 
 - **本倉庫建置腳本與 CI 工作流程**：根目錄 [`LICENSE`](./LICENSE)（**MIT**）。
 - **工具鏈散佈（`toolchain-latest` 與 GHCR 容器）**：維持各上游授權（LLVM `Apache-2.0 WITH LLVM-exception`、MinGW-w64 `ZPL-2.1 AND MIT` / Public Domain、Rust `MIT OR Apache-2.0`、`cargo-c` `MIT`、`sccache` `Apache-2.0`、`cppwinrt` `MIT`、`windows-rs` `Apache-2.0`、`mimalloc` `MIT`），**不因本專案散佈而重授權為 MIT 或 GPL-3.0**。
-- **未來二進位發行包（M1+ FFmpeg / mpv）**：固定封裝 [`licenses/GPL-3.0.txt`](./licenses/GPL-3.0.txt) 作為 `LICENSE.txt`（絕不誤封裝根目錄 MIT `LICENSE`），嚴格隔離 `--license gpl` / `--license nonfree`，排除 `libfdk-aac`、`libmpeghdec`、`libnpp`、`decklink`、`libndi-newtek`、`GPL-2.0-only`、`SSPL`、`AGPL`、`CC-NC` 與 `UNLICENSED`。
+- **二進位發行包（M1+ FFmpeg / mpv）**：固定封裝 [`licenses/GPL-3.0.txt`](./licenses/GPL-3.0.txt) 作為 `LICENSE.txt`（絕不誤封裝根目錄 MIT `LICENSE`），嚴格隔離 `--license gpl` / `--license nonfree`，排除 `libfdk-aac`、`libmpeghdec`、`libnpp`、`decklink`、`libndi-newtek`、`GPL-2.0-only`、`SSPL`、`AGPL`、`CC-NC` 與 `UNLICENSED`。
 - **mpv 精選 25 支 GLSL 著色器**：依 GNU GPLv3 §5 視為執行期獨立載入之聚合資源，保留上游 `MIT` / `BSD-2-Clause` / `LGPL-3.0-or-later` 授權，且預設 `portable_config/mpv.conf` 不掛載 `glsl-shaders=`。
 
 ---
