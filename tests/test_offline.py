@@ -338,6 +338,13 @@ class RepoPolicyTests(unittest.TestCase):
                       'host_bolt.py" instrument', 'host_bolt.py" optimize'):
             self.assertIn(token, bt)
         self.assertEqual(bt.count("-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF"), 3)
+        self.assertIn('mapfile -d \'\' -t link < "$capture"', bt)
+        self.assertIn('env -u LLD_IN_TEST LLVM_PROFILE_FILE="$raw" "${link[@]}"', bt)
+        self.assertIn('env LLD_IN_TEST=1 LLVM_PROFILE_FILE="$raw" "${link[@]}"', bt)
+        self.assertIn('check_link_coverage merged "$HOST_PGO_OUT"', bt)
+        self.assertNotIn("export LLD_IN_TEST", bt)
+        self.assertIn("run_host_clang_pgo_training_suite bolt-sample", bt)
+        self.assertNotIn("LLD_IN_TEST", df)
         self.assertIn('OPT_FLAGS="\\$OPT_FLAGS -fno-lto"', bt)
         ff = (REPO_ROOT / "scripts.d" / "80-ffmpeg.sh").read_text(encoding="utf-8")
         for token in ("--enable-w32threads", "--disable-pthreads", "HAVE_W32THREADS 1", "HAVE_PTHREADS 0"):

@@ -488,6 +488,17 @@ else
         FLAGS="\$FLAGS --pdb="
     fi
 fi
+LD_EOF
+    # Capture the actual command line in Stage 1 only. The distributed
+    # wrapper has neither a profiling hook nor a test-mode environment.
+    if [[ "$HOST_PGO_MODE" == train ]]; then
+        cat >> "$bdir/${TARGET_ARCH}-ld" <<'PROBE_EOF'
+if [[ -n "${HOST_PGO_CAPTURE:-}" ]]; then
+    printf '%s\0' "$PROG" "$@" $FLAGS $LLD_GC $SKIP_OPT > "$HOST_PGO_CAPTURE"
+fi
+PROBE_EOF
+    fi
+    cat >> "$bdir/${TARGET_ARCH}-ld" <<LD_EOF
 if [[ "\${CONF:-0}" != "1" && -n "\${CI_LINK_TRACE:-}" && -f "\${CI_LINK_METRICS:-}" ]]; then
     exec python3 -B "\$CI_LINK_METRICS" measure-link "\${CI_LINK_PHASE:-cross}" "\$CI_LINK_TRACE" -- "\$PROG" "\$@" \$FLAGS \$LLD_GC \$SKIP_OPT
 fi
@@ -1073,9 +1084,64 @@ for arch in "${SYSROOT_ARCH_LIST[@]}"; do
     toolchain_phase_end
 done
 
+check_link_coverage() {
+    local label="$1" data="$2" text="$WORK_DIR/${1}-profile.txt"
+    if [[ ! -s "$data" ]]; then
+        log "LLD coverage $label: no nonempty profile, COFF=0 ThinLTO=0"
+        return 1
+    fi
+    "$HOST_LLVM_PROFDATA" merge -sparse --text "$data" -o "$text" || return 1
+    PYTHONPATH="$SCRIPT_DIR" python3 -B - "$label" "$text" <<'PY_COVERAGE'
+from pathlib import Path
+import sys
+from host_bolt import frequencies
+
+counts = frequencies(Path(sys.argv[2]))
+ok = True
+for family, fragment in (("COFF", "3lld4coff"), ("ThinLTO", "thinlto")):
+    active = {n: v for n, v in counts.items() if v > 0 and fragment in n.lower()}
+    peak = max(active.values(), default=0)
+    sample = max(active, key=active.get)[:120] if active else "-"
+    print(f"[lld-coverage] mode={sys.argv[1]} {family} active={len(active)} peak={peak} sample={sample}")
+    ok &= bool(active)
+sys.exit(0 if ok else 1)
+PY_COVERAGE
+}
+
+profile_stage1_linker() {
+    local capture="$1" cache="$2" mode raw chosen=""
+    local -a link=()
+    mapfile -d '' -t link < "$capture"
+    [[ "${link[0]}" -ef "$CLANG_ROOT/bin/ld.lld" ]]
+    log "Stage 1 linker ${link[0]} -> $(realpath "${link[0]}")"
+    readelf -SW "${link[0]}" | grep -E '__llvm_prf_(cnts|data)'
+    # Run the identical MinGW command twice without the Clang parent or the
+    # timing wrapper. Fast process exit can skip the profile runtime's atexit.
+    for mode in default cleanup; do
+        raw="$WORK_DIR/lld-$mode.profraw"
+        rm -f "$raw"
+        rm -rf "$cache"
+        if [[ "$mode" == default ]]; then
+            env -u LLD_IN_TEST LLVM_PROFILE_FILE="$raw" "${link[@]}"
+        else
+            env LLD_IN_TEST=1 LLVM_PROFILE_FILE="$raw" "${link[@]}"
+        fi
+        if check_link_coverage "$mode" "$raw" && [[ -z "$chosen" ]]; then
+            chosen="$mode"
+        fi
+    done
+    if [[ -z "$chosen" ]]; then
+        echo "ERROR: Neither successful LLD link produced both COFF and ThinLTO counters." >&2
+        return 1
+    fi
+    log "Including one isolated LLD sample ($chosen) in the Stage 1 IR profile"
+    cp "$WORK_DIR/lld-$chosen.profraw" "$PGO_RAW_DIR/lld.profraw"
+}
+
 run_host_clang_pgo_training_suite() {
     local suite_dir="$WORK_DIR/host-pgo-suite"
     local sysroot_v3="$OUT_DIR/sysroot-x86-64-v3"
+    local sample="${1:-normal}"
     rm -rf "$suite_dir"
     mkdir -p "$suite_dir"
 
@@ -1279,8 +1345,20 @@ PIPELINE_CPP
     LTO=1 "${TARGET_ARCH}-clang++" -std=c++20 -O3 -march=x86-64-v3 -mguard=cf -flto=thin -c "$suite_dir/pipeline.cpp" -o "$suite_dir/pipeline_v3.o"
     "${TARGET_ARCH}-ar" rcs "$suite_dir/libdsp_v3.a" "$suite_dir/dsp_video_v3.o" "$suite_dir/dsp_audio_v3.o"
     "${TARGET_ARCH}-ranlib" "$suite_dir/libdsp_v3.a"
-    LTO=1 "${TARGET_ARCH}-clang++" -O3 -march=x86-64-v3 -mguard=cf -flto=thin \
-        "$suite_dir/pipeline_v3.o" "$suite_dir/libdsp_v3.a" -Wl,--guard-cf -o "$suite_dir/train_thin_v3.exe"
+    local -a v3_link=("${TARGET_ARCH}-clang++" -O3 -march=x86-64-v3 -mguard=cf -flto=thin
+        "$suite_dir/pipeline_v3.o" "$suite_dir/libdsp_v3.a" -Wl,--guard-cf -o "$suite_dir/train_thin_v3.exe")
+    if [[ "$HOST_PGO_MODE" == train ]]; then
+        HOST_PGO_CAPTURE="$suite_dir/lld.args" LTO=1 "${v3_link[@]}"
+        profile_stage1_linker "$suite_dir/lld.args" "$sysroot_v3/thinlto"
+    else
+        LTO=1 "${v3_link[@]}"
+        if [[ "$sample" == bolt-sample ]]; then
+            # One extra, untimed collection link so the ELF fini hook runs.
+            # Never time this probe or run it on the optimized binaries.
+            rm -rf "$sysroot_v3/thinlto"
+            env -u CI_LINK_TRACE LLD_IN_TEST=1 LTO=1 "${v3_link[@]}"
+        fi
+    fi
     "${TARGET_ARCH}-nm" "$suite_dir/libdsp_v3.a" >/dev/null
     "${TARGET_ARCH}-readelf" -h "$suite_dir/train_thin_v3.exe" >/dev/null
     "${TARGET_ARCH}-objcopy" --only-keep-debug "$suite_dir/train_thin_v3.exe" "$suite_dir/train_thin_v3.dbg" || true
@@ -1346,9 +1424,7 @@ if [[ "$HOST_PGO_MODE" == "train" ]]; then
     log "Merging ${#NON_EMPTY_RAW[@]} Stage 1 Host Clang .profraw file(s) with $HOST_LLVM_PROFDATA"
     "$HOST_LLVM_PROFDATA" merge -sparse -o "$HOST_PGO_OUT_TMP" "${NON_EMPTY_RAW[@]}"
     mv -f "$HOST_PGO_OUT_TMP" "$HOST_PGO_OUT"
-    "$HOST_LLVM_PROFDATA" show --all-functions "$HOST_PGO_OUT" > "$WORK_DIR/ir-functions.txt"
-    grep -q '3lld4coff' "$WORK_DIR/ir-functions.txt"
-    grep -qi 'thinlto' "$WORK_DIR/ir-functions.txt"
+    check_link_coverage merged "$HOST_PGO_OUT"
     log "Sparse IR profile includes COFF and ThinLTO"
 
     PROF_SHOW="$("$HOST_LLVM_PROFDATA" show --topn=10 "$HOST_PGO_OUT")"
@@ -1482,7 +1558,7 @@ if [[ "$HOST_PGO_MODE" == use && ! -s "$CLANG_ROOT/host-optimization.json" ]]; t
         --profile "$HOST_PGO_PROFDATA_ABS" --profdata-tool "$HOST_PROFDATA_READER"
         --bolt "$HOST_BOLT" --merge "$HOST_MERGE_FDATA")
     python3 -B "$SCRIPT_DIR/host_bolt.py" instrument "${BOLT_ARGS[@]}"
-    run_host_clang_pgo_training_suite
+    run_host_clang_pgo_training_suite bolt-sample
     python3 -B "$SCRIPT_DIR/host_bolt.py" optimize "${BOLT_ARGS[@]}"
     # Re-run both cold-cache COFF links on the final, uninstrumented tools.
     run_host_clang_pgo_training_suite
