@@ -834,6 +834,7 @@ jobs:
       - name: Generate complete updated toolchain.lock.json
         if: ${{ needs.resolve-inputs.outputs.repackage_only != 'true' }}
         env:
+          TRACK_UPSTREAM: ${{ inputs.track_upstream }}
           IMAGE_REPO: ${{ steps.meta.outputs.image_name }}
           IMAGE_DIGEST: ${{ steps.image-push.outputs.digest }}
           CLANG_VER: ${{ steps.meta.outputs.clang_ver }}
@@ -845,8 +846,12 @@ jobs:
           HOST_PGO: ${{ steps.meta.outputs.host_pgo }}
           SCCACHE_VERSION: ${{ steps.meta.outputs.sccache_version }}
         run: |
+          source_args=()
+          if [[ "$TRACK_UPSTREAM" == false ]]; then source_args+=(--pinned); fi
           python3 -u scripts/build_diagnostics.py run update-lockfile \
             python3 scripts/update_toolchain_lock.py \
+            "${source_args[@]}" --builder-commit "$GITHUB_SHA" \
+            --sums-sha256 "$(sha256sum /tmp/toolchain-dist/SHA256SUMS-toolchain.txt | cut -d' ' -f1)" \
             --lock toolchain.lock.json \
             --out /tmp/toolchain-lock-updated.json \
             --repo-root . \
@@ -920,6 +925,8 @@ jobs:
               "cargo_c_version",
               "sccache_version",
               "definition_sha256",
+              "builder_commit",
+              "sums_sha256",
           ]
           missing = [key for key in required_keys if not data.get(key)]
           if missing:
@@ -948,6 +955,12 @@ jobs:
             printf '### Repository Lockfile Update\n'
             printf -- '- Committed and pushed updated `toolchain.lock.json` to branch `%s` (`%s`).\n' "$TARGET_BRANCH" "$IMAGE_DIGEST"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retire only the verified predecessor after the lock is pushed
+        if: ${{ needs.resolve-inputs.outputs.repackage_only != 'true' && inputs.update_lockfile != false }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/publish_toolchain.py retire /tmp/toolchain-lock-updated.json
 
       - name: Clean up consumed intermediate artifacts
         # A failed second stage can be retried with the identical training

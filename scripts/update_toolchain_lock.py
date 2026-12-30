@@ -36,6 +36,9 @@ def build_updated_lock(
     host_pgo: bool = False,
     sccache_version: str = "",
     repo_root: Path,
+    builder_commit: str = "",
+    pinned: bool = False,
+    sums_sha256: str = "",
     timeout: int = 60,
 ) -> dict[str, Any]:
     if not IMAGE_RE.fullmatch(image_repo):
@@ -56,11 +59,32 @@ def build_updated_lock(
     if sccache_version and not SCCACHE_VER_RE.fullmatch(sccache_version):
         raise ValueError("sccache_version must match v<major>.<minor>.<patch>")
 
-    tracking = check_toolchain_updates.latest_tracking_versions(timeout=timeout)
+    if builder_commit and not SHA_RE.fullmatch(builder_commit):
+        raise ValueError("builder_commit must be a full Git commit")
+    if sums_sha256 and not re.fullmatch(r"[a-f0-9]{64}", sums_sha256):
+        raise ValueError("invalid sums_sha256")
+    if pinned:
+        # A pinned rebuild uses the input lock from the builder revision.
+        # Do not silently substitute later upstream tags during recovery.
+        for key, actual in (("image_repo", image_repo), ("clang_version", clang_version),
+                            ("clang_full_version", clang_full_version), ("llvm_commit", llvm_commit),
+                            ("mingw_commit", mingw_commit), ("rust_toolchain", rust_toolchain),
+                            ("sccache_version", sccache_version)):
+            if not actual or base.get(key) != actual:
+                raise ValueError(f"release differs from pinned input {key}")
+        if not all(base.get(k) for k in ("cargo_c_version", "mingw_version", "rust_release_version")):
+            raise ValueError("incomplete pinned tool versions")
+        tracking = {}
+    else:
+        tracking = check_toolchain_updates.latest_tracking_versions(timeout=timeout)
     if sccache_version:
         tracking["sccache_version"] = sccache_version
     updated = dict(base)
     updated.pop("recipe_commit", None)
+    for key, value in (("builder_commit", builder_commit), ("sums_sha256", sums_sha256)):
+        updated.pop(key, None)
+        if value:
+            updated[key] = value
     updated.update({
         "toolchain_builder": toolchain_builder or "standalone-mit",
         "image_repo": image_repo,
@@ -72,7 +96,7 @@ def build_updated_lock(
         "rust_toolchain": rust_toolchain,
         "host_pgo": bool(host_pgo),
         **tracking,
-        "definition_sha256": check_toolchain_updates.definition_sha256(repo_root),
+        "definition_sha256": check_toolchain_updates.definition_sha256(repo_root, builder_commit),
     })
     return updated
 
@@ -101,6 +125,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--toolchain-builder", default="standalone-mit")
     parser.add_argument("--host-pgo", default="false", help="true or false")
     parser.add_argument("--sccache-version", default="", help="resolved sccache version (vX.Y.Z)")
+    parser.add_argument("--builder-commit", default="")
+    parser.add_argument("--sums-sha256", default="")
+    parser.add_argument("--pinned", action="store_true", help="use only the verified build input versions")
     parser.add_argument("--summary", type=Path, help="append the exact JSON to this GitHub step summary")
     parser.add_argument("--timeout", type=int, default=60)
     args = parser.parse_args(argv)
@@ -125,6 +152,9 @@ def main(argv: list[str] | None = None) -> int:
             host_pgo=_parse_bool(args.host_pgo),
             sccache_version=args.sccache_version,
             repo_root=args.repo_root.resolve(),
+            builder_commit=args.builder_commit,
+            sums_sha256=args.sums_sha256,
+            pinned=args.pinned,
             timeout=args.timeout,
         )
         args.out.parent.mkdir(parents=True, exist_ok=True)

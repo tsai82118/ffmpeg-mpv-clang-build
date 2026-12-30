@@ -237,6 +237,45 @@ def annotate_failure(stage: str, rc: int, cause: str) -> None:
     print(f"::error title=CI failure ({safe_stage})::{escaped}", flush=True)
 
 
+def group_host_enum_warnings(stage, lines):
+    """Keep the first complete Clang diagnostic per generated host table.
+
+    Only fold an explicit warning group emitted by the compiler. Do not alter
+    compiler flags, target builds, errors, profiling or linker diagnostics.
+    """
+    if stage not in ("stage1-host-pgo", "stage2-toolchain"):
+        yield from lines
+        return
+    warning = re.compile(
+        r"^.*?/(?:build-llvm-host/tools/clang/|src/llvm/llvm/include/llvm/TargetParser/)"
+        r"(?:[^/]+/)*([^/:\s]+\.(?:inc|def)):\d+:\d+: warning: "
+        r".*\[-Wdeprecated-enum-enum-conversion\]$"
+    )
+    expansion = re.compile(r"^(?:\s*(?:\d+)?\s*\||.*?:\d+:\d+: note: expanded from (?:macro |here))")
+    counts = {}
+    folding = False
+    for line in lines:
+        match = warning.match(line) if "[-Wdeprecated-enum-enum-conversion]" in line else None
+        if match and not ERROR.search(line):
+            name = match[1]
+            counts[name] = counts.get(name, 0) + 1
+            folding = counts[name] > 1
+            if folding:
+                continue
+        elif folding and expansion.match(line) and not ERROR.search(line):
+            continue
+        else:
+            folding = False
+        if counts and line.startswith("[build-perf] phase=llvm-host "):
+            yield "[host-warnings] -Wdeprecated-enum-enum-conversion " + " ".join(
+                f"{name}={n}" for name, n in sorted(counts.items()))
+            counts.clear()
+        yield line
+    if counts:
+        yield "[host-warnings] -Wdeprecated-enum-enum-conversion " + " ".join(
+            f"{name}={n}" for name, n in sorted(counts.items()))
+
+
 def run_filtered(stage, command):
     """Mask both streams before the runner sees them. Never spool a second build log."""
     context = Excerpt()
@@ -244,7 +283,7 @@ def run_filtered(stage, command):
     log_cause = ""
     location = stage
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
-        for i, line in enumerate(safe_lines(proc.stdout), 1):
+        for i, line in enumerate(group_host_enum_warnings(stage, safe_lines(proc.stdout)), 1):
             print(line, flush=True)
             if line.startswith("==> [ci:") or (line.startswith("==> [engine:") and "] Stage: " in line):
                 context = Excerpt()

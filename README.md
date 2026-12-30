@@ -46,7 +46,7 @@ FFmpeg、ffprobe、ffplay 和 mpv 在最終連結時採用 `-import-instr-limit=
    - 同時只允許一個 LLVM 連結，每次最多兩個 ThinLTO 後端。BOLT 單執行緒處理，位址空間受主機與 cgroup 記憶體限制。CI 另配置 8 GiB swap。失敗時停止發佈。
    - Windows 端依序建置 v3 與通用 sysroot。MinGW CRT、compiler-rt builtins 和 profile runtime 禁用 LTO。libc++、libc++abi、libunwind 使用對應架構的原生最佳化，不加 PGO。
    - FFmpeg 選用 Win32 threads。libaom 和 libvpx 使用各自的 Windows 同步實作，建置時檢查多執行緒仍開啟。x264 檢查 Win32 後端，x265、SVT-AV1 和 dav1d 延用上游 Windows 路徑。需要 POSIX API 的其他套件仍可連結靜態 winpthreads。
-   - 每次更新先驗證固定 digest 的 GHCR 映像，再公開獨立候選版並匿名下載，核對九個資產的 SHA-256。切換標籤後再次下載驗證，通過後才清理舊版及產生新鎖檔。工具鏈發佈不會觸發產品 PGO 訓練。
+   - 每次更新先驗證固定 digest 的 GHCR 映像，再公開獨立候選版並匿名下載，核對九個資產的 SHA-256。切換標籤後再次下載驗證，確認鎖檔與成品相符後才淘汰前版。工具鏈發佈不會觸發產品 PGO 訓練。
 3. **預裝最新穩定版 `sccache`**：
    - 官方靜態 `x86_64-unknown-linux-musl` binary（下載時同步核對官方 `.sha256` sidecar），同時收進 `toolchain-rustup.tar.zst`（供 Colab / VM 下載）並安裝至 `docker/Dockerfile.toolchain` 的 `/usr/local/bin/sccache`。 完整產品建置會記錄快取命中率與無法快取的呼叫次數。
 4. **兩種預訓練 PGO 釋出邊界**：
@@ -107,6 +107,8 @@ FFmpeg、ffprobe、ffplay 和 mpv 在最終連結時採用 `-import-instr-limit=
 - **`[runner]`**：核對 Runner CPU 型號、執行緒拓撲、映像版本、根裝置分類 `root` 與檔案系統 `fs`（白名單欄位，交叉檢查 `findmnt` 與 `df`）。
 - **`[cleanup]`**：`Free runner disk space` 以最多 2 個 worker 清除工具目錄，分列各路徑耗時與結束碼，再獨立計算 `docker image prune -af` 耗時。
 - **`[monitor ...]`**：分階段重置心跳以確保 `interval_avg_cpus` 不橫跨不同 Ninja 階段，並透過 `/proc/self/cgroup`（相容 host systemd cgroup v2 與容器）回報 `peak_ram=`（`memory.peak`）與 `max_rss=`（單一最大 RSS 程序）。
+- 工具鏈預設每 90 秒回報一次。Ninja 階段另列完成的輸出項目增量、最長在途編譯與連結秒數，以及相同執行中程序的 CPU 秒數與讀寫位元組增量。只有連續三個區間程序相同、三種進度皆為零才會提醒。指標缺失時顯示 `n/a`，監控不會終止建置。
+- `[host-warnings]` 逐檔統計主機 LLVM 產生表格的 `-Wdeprecated-enum-enum-conversion`，每檔保留第一則完整診斷。其他警告、錯誤、PGO、BOLT 和連結紀錄照常輸出。
 - **`[build-perf]` / `[compile-stats]`**：每階段牆上時間、平均 CPU、cgroup 限流 / OOM 增量、`memory.peak` / `memory.swap.peak`，以及從 `.ninja_log` 合併重疊區間計算之編譯/連結目標數與最慢目標耗時。
 - **`[link-perf]` / `[link-summary]`**：透過獨立子行程測量每次連結（LLVM 主建置 launcher、cross `ld.lld` wrapper）之牆上時間、CPU 秒數與 `max_rss_mib`（略過 CMake/configure probe）。
 - **`[toolchain-phase]` / `[toolchain-phases]`**：結束時彙整所有工具鏈階段耗時、峰值記憶體與連結統計；M1+ 另提供 `[terminal-compile]`、`[thinlto-perf]`、`[thinlto-summary]` 與 `[ccache]` delta。
@@ -142,6 +144,14 @@ gh workflow run toolchain.yml --repo tsai82118/ffmpeg-mpv-clang-build --ref main
 ```
 
 > **重要提醒（首次推送 GHCR）：** 全新 repository 第一次推送 `ghcr.io/tsai82118/ffmpeg-mpv-clang-build/toolchain` 時，GitHub Packages 預設可能為 **Private**；首次 `toolchain.yml` 成功後，請至 **GitHub → Packages → `toolchain` → Package settings → Change visibility → Public** 切換一次，外部 VM / Colab 才可匿名拉取。
+
+### 恢復已公開的工具鏈候選版
+
+若使用鎖檔建置、九個資產已公開且 GHCR 標籤已更新，只有滾動標籤切換中斷，可用 [recover_toolchain.py](scripts/recover_toolchain.py) 完成同一版。保留建置用 Git 提交和候選標籤，在原始儲存庫設定 `GITHUB_REPOSITORY`，下載原版九個檔案至獨立目錄。使用 `--help` 查看必要參數。
+
+1. 預設的 `--action verify` 不寫入遠端。以 CI 記錄的 Release ID、提交、校驗清單雜湊與映像 digest 核對公開下載，從建置當時的輸入鎖檔與 Git 物件產生 `verified-toolchain.lock.json` 預覽。日期標籤及 latest 必須指向同一 digest。
+2. 使用相同參數及 `--action promote` 恢復切換。先保留舊版對應標籤，只把 Release 綁到已存在的 Git 標籤，滾動標籤僅允許快轉。可在中斷後重試，無需重編、重新封裝或擴大權限。
+3. 確認 `toolchain-latest` 九個檔案均可下載並再次核對 SHA-256，才將預覽套用至 `toolchain.lock.json`。稽核並提交鎖檔後，`--action retire` 會重新核對版本與 ID，僅淘汰已被取代的舊工具鏈。
 
 ### 下載預編譯工具鏈與 Host Clang PGO（Ubuntu 24.04+，`glibc >= 2.39`）
 

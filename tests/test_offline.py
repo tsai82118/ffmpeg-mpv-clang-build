@@ -208,7 +208,8 @@ class RepoPolicyTests(unittest.TestCase):
         self.assertIn("bash scripts/ci-host-bolt.sh", tc_text)
         self.assertNotIn("--clobber", tc_text)
         order = ["Smoke test pinned image", "publish_toolchain.py stage", "Promote verified GHCR",
-                 "publish_toolchain.py promote", "Generate complete updated", "git add -- toolchain.lock.json"]
+                 "publish_toolchain.py promote", "Generate complete updated", "git add -- toolchain.lock.json",
+                 "git push origin", "publish_toolchain.py retire"]
         self.assertEqual(sorted(order, key=tc_text.index), order)
         self.assertIn("${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.date_tag }}", tc_text)
         self.assertNotIn(":llvm", tc_text)
@@ -622,6 +623,96 @@ class ToolchainScriptsTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 pub.verify(draft, draft["tag_name"], 45, public=False)
 
+    def test_rolling_promotion_resumes_after_interruption(self) -> None:
+        pub = load_module(SCRIPTS_DIR / "publish_toolchain.py", "pub_resume")
+        previous, head = "b" * 40, "a" * 64
+        tag, backup = "toolchain-build-200-1", "toolchain-build-100-1"
+        state = dict(tag=tag, previous=previous, old=1, id=2)
+        refs = {tag: head, pub.CHANNEL: previous, backup: previous}
+        releases = {1: pub.CHANNEL, 2: tag}
+        changes = []
+
+        def fake_api(path, method="GET", **data):
+            if method == "PATCH":
+                self.assertEqual(set(data), {"tag_name", "make_latest"})
+                self.assertIn(data["tag_name"], refs)
+                self.assertEqual(data["make_latest"], "false")
+                if path == 2 and changes == [1]:
+                    changes.append("interrupted")
+                    raise RuntimeError("interrupted")
+                releases[path] = data["tag_name"]
+                changes.append(path)
+            else:
+                self.assertEqual(method, "GET")
+            rid = path if isinstance(path, int) else next(i for i, t in releases.items() if path == "tags/" + t)
+            return dict(id=rid, tag_name=releases[rid], draft=False, prerelease=False, immutable=False)
+
+        def advance(old, new):
+            self.assertEqual((old, new), (previous, head))
+            refs[pub.CHANNEL] = new
+
+        with mock.patch.object(pub, "api", side_effect=fake_api), \
+             mock.patch.object(pub, "revision", side_effect=lambda t: refs.get(t, "")), \
+             mock.patch.object(pub, "backup_tag", return_value=backup), \
+             mock.patch.object(pub, "advance_channel", side_effect=advance), \
+             mock.patch.object(pub, "verify") as verify:
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                pub.promote(tag, head, state)
+            self.assertEqual(releases, {1: backup, 2: tag})
+            pub.promote(tag, head, state)
+            pub.promote(tag, head, state)
+            self.assertEqual(changes, [1, "interrupted", 2])
+            self.assertEqual(verify.call_count, 2)
+            self.assertEqual(releases, {1: backup, 2: pub.CHANNEL})
+            refs[pub.CHANNEL] = "d" * 64
+            with self.assertRaisesRegex(RuntimeError, "Unexpected rolling"):
+                pub.promote(tag, head, state)
+
+    def test_retirement_requires_an_exact_pushed_lock_and_unchanged_channel(self) -> None:
+        pub = load_module(SCRIPTS_DIR / "publish_toolchain.py", "pub_retire")
+        head, tip, previous = "a" * 64, "b" * 64, "c" * 40
+        ref = "refs/heads/ci/test"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(pub, "DIST", Path(tmp)):
+            path = pub.DIST / "toolchain.lock.json"
+            meta = dict(builder_commit=head, image_digest="sha256:" + "d" * 64)
+            (pub.DIST / "toolchain-metadata.json").write_text(json.dumps(meta))
+            sums = pub.DIST / "SHA256SUMS-toolchain.txt"
+            sums.write_bytes(b"fixture")
+            lock = dict(meta, sums_sha256=pub.sha(sums)[7:])
+            path.write_bytes(json.dumps(lock).encode())
+            with mock.patch.object(pub, "command", side_effect=["", tip, previous + " " + ref]):
+                with self.assertRaisesRegex(RuntimeError, "not pushed"):
+                    pub.published_lock(path, "ci/test")
+            with mock.patch.object(pub, "command", side_effect=["", tip, tip + " " + ref] * 2), \
+                 mock.patch.object(subprocess, "check_output", side_effect=[b"{}", path.read_bytes()]):
+                with self.assertRaisesRegex(RuntimeError, "committed lock"):
+                    pub.published_lock(path, "ci/test")
+                self.assertEqual(pub.published_lock(path, "ci/test"), lock)
+            state = dict(old=1, id=2, tag="toolchain-build-2-1", previous=previous)
+            with mock.patch.object(pub, "revision", side_effect=[head, previous, tip]), \
+                 mock.patch.object(pub, "verify"), mock.patch.object(pub, "backup_tag", return_value="backup"), \
+                 mock.patch.object(pub, "api", return_value=dict(id=2, tag_name="backup")) as api:
+                with self.assertRaisesRegex(RuntimeError, "channel changed"):
+                    pub.retire(state, head, lock)
+                self.assertTrue(all(len(c.args) == 1 for c in api.call_args_list))
+
+    def test_recovery_uses_the_builder_tree_and_no_live_versions(self) -> None:
+        base = json.loads((REPO_ROOT / "toolchain.lock.json").read_bytes())
+        fields = ("clang_version", "clang_full_version", "llvm_commit", "mingw_commit", "rust_toolchain",
+                  "toolchain_builder", "host_pgo", "sccache_version", "image_repo")
+        args = {k: base[k] for k in fields}
+        args.update(repo_root=REPO_ROOT, builder_commit="a" * 64, pinned=True,
+                    image_digest="sha256:" + "d" * 64, sums_sha256="e" * 64)
+        with mock.patch.object(self.checker, "latest_tracking_versions", side_effect=AssertionError), \
+             mock.patch.object(subprocess, "check_output", return_value=b"builder bytes") as show:
+            lock = self.updater.build_updated_lock(base, **args)
+            self.assertEqual(lock["definition_sha256"], hashlib.sha256(b"\n".join([b"builder bytes"] * 4)).hexdigest())
+            self.assertEqual(lock["cargo_c_version"], base["cargo_c_version"])
+            self.assertTrue(all(call.args[0][-1].startswith("a" * 64 + ":") for call in show.call_args_list))
+            args["llvm_commit"] = "b" * 40
+            with self.assertRaisesRegex(ValueError, "pinned input llvm_commit"):
+                self.updater.build_updated_lock(base, **args)
+
     def test_verify_toolchain_release_with_host_pgo_archive(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
@@ -895,6 +986,35 @@ class ComplianceAndResourceTests(unittest.TestCase):
 
 
 class BuildDiagnosticsTests(unittest.TestCase):
+    def test_only_host_generated_enum_diagnostics_are_grouped(self) -> None:
+        bd = load_module(SCRIPTS_DIR / "build_diagnostics.py", "host_output")
+        warning = "/work/build-llvm-host/tools/clang/include/clang/Options/Options.inc:23:4: warning: " \
+                  "enum types [-Wdeprecated-enum-enum-conversion]"
+        context = ["  23 | EXAMPLE", "  | ^", "macro.h:3:8: note: expanded from macro 'EXAMPLE'"]
+        keep = ["[monitor 12:00:00Z]", "clang: warning: ignored [-Wprofile-instr-out-of-date]",
+                "BOLT-ERROR: failed", "ld.lld: error: undefined symbol", "error: ThinLTO",
+                warning.replace("warning:", "error:"), warning.replace("/work/build-llvm-host", "/target")]
+        lines = [warning, *context, warning, *context, *keep]
+        for stage in ("stage1-host-pgo", "stage2-toolchain"):
+            result = list(bd.group_host_enum_warnings(stage, lines))
+            self.assertEqual(result[:-1], [warning, *context, *keep])
+            self.assertIn("Options.inc=2", result[-1])
+        self.assertEqual(list(bd.group_host_enum_warnings("full-x86-64", lines)), lines)
+
+    def test_heartbeat_waits_for_multiple_quiet_signals(self) -> None:
+        hb = load_module(SCRIPTS_DIR / "ci_ninja_progress.py", "ninja_progress")
+        def sample(n=7, cpu=8, io=500, pid="42"):
+            return {"outputs": n, "tasks": {pid: [cpu, io]}, "oldest_compile": 29, "oldest_link": 422}
+        prev = sample()
+        for _ in range(2):
+            cur = sample()
+            self.assertNotIn("NOTICE", hb.summarize(prev, cur, 100))
+            prev = cur
+        self.assertIn("observing only", hb.summarize(prev, sample(), 100))
+        for cur in (sample(n=9), sample(cpu=9), sample(io=600), sample(io=None), sample(pid="43"), sample(n=None)):
+            self.assertNotIn("NOTICE", hb.summarize(prev, cur, 100))
+            self.assertEqual(cur["quiet"], 0)
+
     def test_multiline_cmake_error_annotation(self) -> None:
         bd = load_module(SCRIPTS_DIR / "build_diagnostics.py", "build_diagnostics")
         with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "CI_RETRIES_LEFT": "0"}):

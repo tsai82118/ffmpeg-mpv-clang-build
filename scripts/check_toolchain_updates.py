@@ -112,15 +112,18 @@ def latest_tracking_versions(*, timeout: int = 60) -> dict[str, str]:
     }
 
 
-def definition_sha256(repo_root: Path) -> str:
-    dockerfile = repo_root / "docker" / "Dockerfile.toolchain"
-    build_script = repo_root / "scripts" / "build-toolchain.sh"
+def definition_sha256(repo_root: Path, commit: str = "") -> str:
+    """Hash the build inputs, optionally at the exact revision that produced a release."""
+    files = ("docker/Dockerfile.toolchain", "scripts/build-toolchain.sh",
+             "scripts/host_bolt.py", "scripts/ci-host-bolt.sh")
+    if commit and not SHA_RE.fullmatch(commit):
+        raise VerificationError("expected a full builder commit")
     try:
-        payload = b"\n".join(p.read_bytes() for p in (
-            dockerfile, build_script, repo_root / "scripts" / "host_bolt.py",
-            repo_root / "scripts" / "ci-host-bolt.sh",
-        ))
-    except OSError as exc:
+        payload = b"\n".join(
+            subprocess.check_output(["git", "show", f"{commit}:{path}"], cwd=repo_root)
+            if commit else (repo_root / path).read_bytes() for path in files
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
         raise VerificationError(f"could not read toolchain definition files: {exc}") from exc
     return hashlib.sha256(payload).hexdigest()
 

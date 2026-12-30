@@ -26,7 +26,7 @@ def require(condition, message):
 
 
 def command(*args, payload=None):
-    return subprocess.check_output(args, text=True, input=payload).strip()
+    return subprocess.check_output(args, text=True, encoding="utf-8", input=payload).strip()
 
 
 def api(path, method="GET", **data):
@@ -96,49 +96,126 @@ def stage(tag, head):
     STATE.write_text(json.dumps({"tag": tag, "id": rid, "previous": previous, "old": old and old["id"]}))
 
 
-def promote(tag, head):
-    state = json.loads(STATE.read_text())
+def backup_tag(old, previous, tag):
+    # Keep the original build tag after promotion. On later updates it already
+    # points at the previous binary's source, even if workflows have changed.
+    tags = command("git", "ls-remote", "--refs", "origin", "refs/tags/toolchain-build-*")
+    for row in tags.splitlines():
+        sha, ref = row.split()
+        name = ref.removeprefix("refs/tags/")
+        if sha == previous and name != tag and re.fullmatch(r"toolchain-build-\d+-\d+", name):
+            return name
+    return f"toolchain-previous-{old}"
+
+
+def bind_release(rid, tag, commit):
+    # Never ask the Releases API to create a tag at another workflow revision.
+    require(revision(tag) == commit, f"Unexpected target for {tag}")
+    result = api(rid, "PATCH", tag_name=tag, make_latest="false")
+    require(result["id"] == rid and result["tag_name"] == tag, "Release binding failed")
+
+
+def advance_channel(previous, head):
+    require(revision(CHANNEL) == previous, "Channel changed during promotion")
+    if not previous:
+        move_tag(CHANNEL, "", head)
+    elif previous != head:
+        # Only fast-forward this single ref. Never force a history change.
+        url = f"repos/{os.environ['GITHUB_REPOSITORY']}/git/refs/tags/{CHANNEL}"
+        command("gh", "api", "-X", "PATCH", url, "--input", "-",
+                payload=json.dumps({"sha": head, "force": False}))
+    require(revision(CHANNEL) == head, "Rolling ref did not advance")
+
+
+def promote(tag, head, state=None):
+    state = state or json.loads(STATE.read_text())
     rid, previous, old = state["id"], state["previous"], state["old"]
     require(state["tag"] == tag and revision(tag) == head, "Candidate changed")
-    require(revision(CHANNEL) == previous, "Rolling ref changed")
-    require(api(f"tags/{tag}")["id"] == rid, "Candidate release changed")
-    backup = f"toolchain-previous-{old}"
-    if old:
-        require(old != rid and api(f"tags/{CHANNEL}")["id"] == old and not revision(backup),
-                "Previous release changed")
-        command("git", "fetch", "--depth=1", "origin", f"refs/tags/{CHANNEL}")
-        require(command("git", "rev-parse", "FETCH_HEAD") == previous, "Previous ref changed")
-        # A temporary name keeps the old public assets intact until both
-        # download paths and the pinned image have been checked.
-        api(old, "PATCH", tag_name=backup, target_commitish=previous, make_latest="false")
-    try:
-        if previous != head:
-            move_tag(CHANNEL, previous, head)
-        api(rid, "PATCH", tag_name=CHANNEL, target_commitish=head, make_latest="false")
-        verify(api(f"tags/{CHANNEL}"), CHANNEL, rid, public=True)
-        require(revision(CHANNEL) == head, "Rolling release points to the wrong commit")
-    except Exception:
-        if api(rid)["tag_name"] == CHANNEL:
-            api(rid, "PATCH", tag_name=tag, target_commitish=head, make_latest="false")
+    current = revision(CHANNEL)
+    require(current in (previous, head), "Unexpected rolling ref")
+    candidate = api(rid)
+    require(candidate["tag_name"] in (tag, CHANNEL) and not candidate["draft"]
+            and not candidate["prerelease"], "Candidate release changed")
+    if candidate["tag_name"] == tag:
+        require(api(f"tags/{tag}")["id"] == rid, "Candidate ID changed")
         if old:
-            if previous != head and revision(CHANNEL) == head:
-                move_tag(CHANNEL, head, previous)
-            api(old, "PATCH", tag_name=CHANNEL, target_commitish=previous, make_latest="false")
-        raise
+            backup = backup_tag(old, previous, tag)
+            predecessor = api(old)
+            require(old != rid and not predecessor["immutable"] and not predecessor["draft"]
+                    and predecessor["tag_name"] in (CHANNEL, backup), "Previous release changed")
+            if predecessor["tag_name"] == CHANNEL:
+                require(current == previous and api(f"tags/{CHANNEL}")["id"] == old,
+                        "Previous ref or release changed")
+                if not revision(backup):
+                    # Bootstrap for legacy releases without a retained build tag.
+                    # If the actor lacks permission, stop before altering either release.
+                    if command("git", "rev-parse", "--is-shallow-repository") == "true":
+                        command("git", "fetch", "--depth=1", "origin", f"refs/tags/{CHANNEL}")
+                    require(revision(CHANNEL) == previous, "Previous ref changed")
+                    command("git", "push", "origin", f"{previous}:refs/tags/{backup}")
+                bind_release(old, backup, previous)
+            require(revision(backup) == previous and api(f"tags/{backup}")["id"] == old,
+                    "Previous release is not safely backed up")
+        try:
+            if current != head:
+                advance_channel(previous, head)
+            bind_release(rid, CHANNEL, head)
+        except Exception:
+            # Restore the old URL if the ref was not advanced. Otherwise both
+            # releases remain available and a retry resumes at the new ref.
+            if old and revision(CHANNEL) == previous and api(rid)["tag_name"] == tag:
+                bind_release(old, CHANNEL, previous)
+            raise
+    require(revision(CHANNEL) == head, "Wrong rolling commit")
+    verify(api(f"tags/{CHANNEL}"), CHANNEL, rid, public=True)
     print(f"[toolchain-release] verified {CHANNEL} id={rid} commit={head}", flush=True)
-    if old:
-        require(api(old)["tag_name"] == backup and api(f"tags/{CHANNEL}")["id"] == rid,
-                "Refusing to delete a release outside this promotion")
-        api(old, "DELETE")
-        if revision(backup) == previous:
-            move_tag(backup, previous, "")
-    if revision(tag) == head:
-        move_tag(tag, head, "")
+
+
+def published_lock(path, branch):
+    """Keep the previous release if the lock was not committed and pushed."""
+    ref = f"refs/heads/{branch}"
+    command("git", "check-ref-format", ref)
+    tip = command("git", "rev-parse", "HEAD")
+    require(command("git", "ls-remote", "--refs", "origin", ref).split() == [tip, ref],
+            "The release branch moved or the lock was not pushed")
+    raw = path.read_bytes()
+    require(raw == subprocess.check_output(["git", "show", "HEAD:toolchain.lock.json"]),
+            "The committed lock does not match the verified lock")
+    return json.loads(raw)
+
+
+def retire(state, head, lock):
+    """Only retire the known predecessor after verifying the new lock and public URL."""
+    old, rid, previous = state["old"], state["id"], state["previous"]
+    if not old:
+        return
+    meta = json.loads((DIST / "toolchain-metadata.json").read_text(encoding="utf-8"))
+    require(lock["builder_commit"] == head == meta["builder_commit"]
+            and lock["image_digest"] == meta["image_digest"]
+            and "sha256:" + lock["sums_sha256"] == sha(DIST / "SHA256SUMS-toolchain.txt"),
+            "Release, lock and builder disagree")
+    require(revision(CHANNEL) == head and old != rid, "Refusing to retire the active release")
+    verify(api(f"tags/{CHANNEL}"), CHANNEL, rid, public=True)
+    backup = backup_tag(old, previous, state["tag"])
+    require(api(old)["tag_name"] == backup and revision(backup) == previous
+            and api(f"tags/{CHANNEL}")["id"] == rid and revision(CHANNEL) == head,
+            "Unexpected previous release or channel changed during verification")
+    api(old, "DELETE")
+    if backup == f"toolchain-previous-{old}" and revision(backup) == previous:
+        move_tag(backup, previous, "")
 
 
 if __name__ == "__main__":
     commit = os.environ["GITHUB_SHA"]
-    require(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", commit)
-            and command("git", "rev-parse", "HEAD") == commit, "Unexpected checkout")
+    require(re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", commit), "Invalid builder commit")
+    tip = command("git", "rev-parse", "HEAD")
     build = f"toolchain-build-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
-    {"stage": stage, "promote": promote}[sys.argv[1]](build, commit)
+    if sys.argv[1] == "retire":
+        require(tip == commit or (command("git", "rev-parse", "HEAD^") == commit
+                and command("git", "diff", "--name-only", commit, tip) == "toolchain.lock.json"),
+                "Only a lock update may follow the builder checkout")
+        lock = published_lock(Path(sys.argv[2]), os.environ["GITHUB_REF_NAME"])
+        retire(json.loads(STATE.read_text()), commit, lock)
+    else:
+        require(tip == commit, "Unexpected checkout")
+        {"stage": stage, "promote": promote}[sys.argv[1]](build, commit)

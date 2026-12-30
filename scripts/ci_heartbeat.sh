@@ -221,7 +221,7 @@ ci_heartbeat_sample() {
     local watch_dir="${1:-/}"
     local label="${2:-build}"
     local now_epoch="" ts="" elapsed_m="0" load="" cpus="" mem="" peak_ram="" max_rss="" disk="" top="" log_tail=""
-    local usage="" avg_cpus=""
+    local usage="" avg_cpus="" progress="" sample="" helper=""
     now_epoch="$(date +%s)"
     usage="$(_hb_cpu_usage_usec)"
     avg_cpus="$(_hb_avg_cpus "$CI_HB_LAST_USAGE" "$usage" "$((now_epoch - CI_HB_LAST_TIME))")"
@@ -239,9 +239,19 @@ ci_heartbeat_sample() {
     disk="$(_hb_disk_summary "$watch_dir")"
     top="$(_hb_top_summary)"
     log_tail="$(_hb_latest_subbuild_log "$watch_dir")"
+    if [[ "$label" == tc:* && -n "${TOOLCHAIN_ACTIVE_NINJA:-}" ]]; then
+        helper="$(dirname "${BASH_SOURCE[0]}")/ci_ninja_progress.py"
+        if [[ -f "$helper" ]] && sample="$(python3 -B "$helper" "$TOOLCHAIN_ACTIVE_NINJA" "${CI_HB_NINJA_STATE:-}" 2>/dev/null)" &&
+                [[ "$sample" == *$'\t'* ]]; then
+            CI_HB_NINJA_STATE="${sample%%$'\t'*}"
+            progress=" | ${sample#*$'\t'}"
+        else
+            CI_HB_NINJA_STATE=""
+        fi
+    fi
 
-    printf '[monitor %s +%sm | %s] load=%s (%sc) | interval_avg_cpus=%s | %s | peak_ram=%s | max_rss=%s | Disk %s | top: %s%s\n' \
-        "$ts" "$elapsed_m" "$label" "$load" "$cpus" "$avg_cpus" "$mem" "$peak_ram" "$max_rss" "$disk" "$top" "$log_tail"
+    printf '[monitor %s +%sm | %s] load=%s (%sc) | interval_avg_cpus=%s | %s | peak_ram=%s | max_rss=%s | Disk %s | top: %s%s%s\n' \
+        "$ts" "$elapsed_m" "$label" "$load" "$cpus" "$avg_cpus" "$mem" "$peak_ram" "$max_rss" "$disk" "$top" "$progress" "$log_tail"
 }
 
 stop_ci_heartbeat() {
@@ -257,7 +267,7 @@ start_ci_heartbeat() {
     local interval="${2:-90}"
     local label="${3:-build}"
     # The monitor subshell inherits the first sample. Never span two Ninja phases.
-    local CI_HB_LAST_USAGE="" CI_HB_LAST_TIME=0
+    local CI_HB_LAST_USAGE="" CI_HB_LAST_TIME=0 CI_HB_NINJA_STATE=""
     stop_ci_heartbeat
     if ! [[ "$interval" =~ ^[0-9]+$ ]] || [[ "$interval" -le 0 ]]; then
         return 0
