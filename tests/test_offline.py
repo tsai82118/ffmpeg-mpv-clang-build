@@ -349,6 +349,12 @@ class RepoPolicyTests(unittest.TestCase):
         ff = (REPO_ROOT / "scripts.d" / "80-ffmpeg.sh").read_text(encoding="utf-8")
         for token in ("--enable-w32threads", "--disable-pthreads", "HAVE_W32THREADS 1", "HAVE_PTHREADS 0"):
             self.assertIn(token, ff)
+        video = (REPO_ROOT / "scripts.d" / "55-video.sh").read_text(encoding="utf-8")
+        for token in ("HAVE_WIN32THREAD 1", "CONFIG_MULTITHREAD", "set(HAVE_PTHREAD_H 0)",
+                      'check_win32_threads "$BUILD_DIR/config/aom_config.h"',
+                      'check_win32_threads "$BUILD_DIR/vpx_config.h"'):
+            self.assertIn(token, video)
+        self.assertNotIn("--disable-multithread", video)
         self.assertIn("-Wl,-Xlink=-opt:lldltopartitions=1", bt)
         self.assertNotIn(" -Xlink=-opt:", bt)
         self.assertIn("CMAKE_C_LINKER_LAUNCHER", bt)

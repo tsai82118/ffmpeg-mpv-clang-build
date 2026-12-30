@@ -44,7 +44,8 @@ FFmpeg、ffprobe、ffplay 和 mpv 在最終連結時採用 `-import-instr-limit=
    - `train-host-clang-pgo`：使用 Ubuntu 24.04 `clang` + `libclang-rt-<N>-dev` + `llvm-<N>` 建置 `-DLLVM_BUILD_INSTRUMENTED=IR`（`-DLLVM_VP_COUNTERS_PER_SITE=8`，排除 build-time `tblgen` 雜訊），以 `x86-64-v3` sysroot 與內建 C17 DSP / C++20 STL / ThinLTO + Full LTO + `ld.lld` 語料進行訓練，產出驗證過的 `clang-host-pgo.profdata` 與 `host-clang-pgo-metadata.json`。
    - 第二階段以 IR profile 和 ThinLTO 建置 Clang、LLD 與 LLVM 工具，保留 ELF relocation，隨附 mimalloc。BOLT 依照 IR 計數選取熱點插樁，重跑 C17、C++20、llvm-ar 與 MinGW COFF 連結，再對原始 ELF 重排函式、區塊並分離冷路徑。完成後重新執行兩種架構的冷快取連結。
    - 同時只允許一個 LLVM 連結，每次最多兩個 ThinLTO 後端。BOLT 單執行緒處理，位址空間受主機與 cgroup 記憶體限制。CI 另配置 8 GiB swap。失敗時停止發佈。
-   - Windows 端依序建置 v3 與通用 sysroot。MinGW CRT、compiler-rt builtins 和 profile runtime 禁用 LTO。libc++、libc++abi、libunwind 使用對應架構的原生最佳化，不加 PGO。FFmpeg 選用 Win32 threads，保留靜態 winpthreads 給需要 POSIX API 的套件。
+   - Windows 端依序建置 v3 與通用 sysroot。MinGW CRT、compiler-rt builtins 和 profile runtime 禁用 LTO。libc++、libc++abi、libunwind 使用對應架構的原生最佳化，不加 PGO。
+   - FFmpeg 選用 Win32 threads。libaom 和 libvpx 使用各自的 Windows 同步實作，建置時檢查多執行緒仍開啟。x264 檢查 Win32 後端，x265、SVT-AV1 和 dav1d 延用上游 Windows 路徑。需要 POSIX API 的其他套件仍可連結靜態 winpthreads。
    - 每次更新先驗證固定 digest 的 GHCR 映像，再公開獨立候選版並匿名下載，核對九個資產的 SHA-256。切換標籤後再次下載驗證，通過後才清理舊版及產生新鎖檔。工具鏈發佈不會觸發產品 PGO 訓練。
 3. **預裝最新穩定版 `sccache`**：
    - 官方靜態 `x86_64-unknown-linux-musl` binary（下載時同步核對官方 `.sha256` sidecar），同時收進 `toolchain-rustup.tar.zst`（供 Colab / VM 下載）並安裝至 `docker/Dockerfile.toolchain` 的 `/usr/local/bin/sccache`。 完整產品建置會記錄快取命中率與無法快取的呼叫次數。

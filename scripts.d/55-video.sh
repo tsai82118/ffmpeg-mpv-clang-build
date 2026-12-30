@@ -2,6 +2,16 @@
 set -euo pipefail
 source "$SCRIPT_DIR/cross-build.sh"
 
+check_win32_threads() {
+    local header="$1"
+    if ! grep -Eq '^#define[[:space:]]+CONFIG_MULTITHREAD[[:space:]]+1$' "$header" ||
+            ! grep -Eq '^#define[[:space:]]+HAVE_PTHREAD_H[[:space:]]+0$' "$header"; then
+        echo "$PKG_NAME must use its Windows thread implementation with multithreading enabled" >&2
+        return 1
+    fi
+    echo "[threads] $PKG_NAME uses native Win32 synchronization"
+}
+
 case "$PKG_NAME" in
     x264)
         # MinGW FFmpeg uses 16-byte stack alignment. Match both the C bitcode
@@ -16,6 +26,7 @@ case "$PKG_NAME" in
             "$SRC_DIR/configure" --host="$TARGET_ARCH" --cross-prefix="$TARGET_ARCH-" \
             --prefix="$PREFIX" --enable-static --disable-cli --bit-depth=all --chroma-format=all
         grep -Eq '^#define STACK_ALIGNMENT 16$' config.h
+        grep -Eq '^#define HAVE_WIN32THREAD 1$' config.h
         grep -Eq '(^|[[:space:]])-DSTACK_ALIGNMENT=16([[:space:]]|$)' config.mak
         make -j "$JOBS"
         make install
@@ -31,14 +42,28 @@ case "$PKG_NAME" in
         "$TARGET_ARCH-pkg-config" --exists x265
         ;;
     svt-av1) cross_cmake -DBUILD_APPS=OFF -DSVT_AV1_LTO=OFF ;;
-    aom) cross_cmake -DENABLE_DOCS=OFF -DENABLE_EXAMPLES=OFF -DENABLE_TESTS=OFF -DENABLE_TOOLS=OFF ;;
+    aom)
+        # FindThreads sees the fallback winpthreads archive in our sysroot.
+        # Select the SRWLOCK / CONDITION_VARIABLE branch of aom_pthread.h.
+        sed -i '/^set(HAVE_PTHREAD_H /c\set(HAVE_PTHREAD_H 0)' \
+            "$SRC_DIR/cmake/aom_configure.cmake"
+        cross_configure -DENABLE_DOCS=OFF -DENABLE_EXAMPLES=OFF -DENABLE_TESTS=OFF -DENABLE_TOOLS=OFF
+        check_win32_threads "$BUILD_DIR/config/aom_config.h"
+        cmake --build "$BUILD_DIR" -j "$JOBS"
+        cmake --install "$BUILD_DIR"
+        ;;
     vpx)
         # VP9 is an input to the mandatory synthetic PGO decode workload.
+        # Both configure passes probe pthread.h. Leave the other feature
+        # probes intact and avoid adding -lpthread to the static .pc file.
+        sed -i 's/check_header pthread\.h /false /' \
+            "$SRC_DIR/configure" "$SRC_DIR/build/make/configure.sh"
         cd "$BUILD_DIR"
         CONF=1 CROSS="$TARGET_ARCH-" CC="$TARGET_ARCH-clang" CXX="$TARGET_ARCH-clang++" \
             "$SRC_DIR/configure" --target=x86_64-win64-gcc --prefix="$PREFIX" --as=nasm \
             --enable-static --disable-shared --enable-vp9-highbitdepth --disable-examples \
             --disable-tools --disable-docs --disable-unit-tests --disable-libyuv
+        check_win32_threads "$BUILD_DIR/vpx_config.h"
         # The archive still holds LLVM bitcode. Only strip final PE binaries.
         make -j "$JOBS" HAVE_GNU_STRIP=no
         make HAVE_GNU_STRIP=no install
