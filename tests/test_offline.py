@@ -187,7 +187,8 @@ class RepoPolicyTests(unittest.TestCase):
         wf_files = sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
         tmpl_files = sorted((REPO_ROOT / ".github" / "ISSUE_TEMPLATE").glob("*.yml"))
         self.assertEqual({p.name for p in wf_files}, {"build.yml", "check-updates.yml",
-                                                      "m1-build.yml", "toolchain.yml", "toolchain-watch.yml"})
+                                                      "m1-build.yml", "toolchain.yml", "toolchain-watch.yml",
+                                                      "measure-pgo.yml"})
 
         try:
             import yaml  # type: ignore
@@ -2054,6 +2055,19 @@ class DistributionTests(unittest.TestCase):
         self.assertIn("ci-dist.sh publish", wf)
         self.assertEqual(wf.count("actions/upload-artifact@"), wf.count("retention-days: 1"))
         self.assertNotIn("--clobber", (SCRIPTS_DIR / "publish_release.py").read_text())
+
+    def test_m3_measurement_is_paired_and_cannot_publish(self):
+        wf = (REPO_ROOT / ".github/workflows/measure-pgo.yml").read_text()
+        for token in ("[measure-pgo]", "branches: [ci/m2-m3]", "contents: read",
+                      "role: [thin, train]", "measure_pgo.py pair", "measure_pgo.py verify",
+                      "bench_codecs.py", "path: /tmp/pins/profiles", "M3_MEASURE: 'true'"):
+            self.assertIn(token, wf)
+        self.assertEqual(wf.count("arch: [x86-64-v3, x86-64]"), 2)
+        for token in ("contents: write", "publish", "release upload", "tier:"):
+            self.assertNotIn(token, wf)
+        runner = (SCRIPTS_DIR / "ci-full.sh").read_text()
+        for token in ("--memory-swap", "--memory ", "--require-smoke", "--pgo-dir /pins/profiles"):
+            self.assertIn(token, runner)
 
     def test_partial_workload_counters_cannot_be_merged(self):
         import pgo_train

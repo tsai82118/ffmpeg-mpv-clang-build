@@ -6,13 +6,21 @@ digest="$(jq -er .image_digest toolchain.lock.json)"
 [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
 mkdir -p /tmp/{work,out,full-cache/{ccache,sccache,cargo}}
 args=()
+limits=()
+if [[ "${M3_MEASURE:-false}" == true ]]; then
+    # Leave 2 GiB for the host. Limit the container to 6 GiB additional swap.
+    ram_mib=$(awk '/^MemTotal:/ {print int($2/1024)-2048}' /proc/meminfo)
+    (( ram_mib >= 8192 )) || { echo "Insufficient RAM for full PGO measurement" >&2; exit 1; }
+    limits+=(--memory "${ram_mib}m" --memory-swap "$((ram_mib + 6144))m")
+    echo "[m3] memory limit ${ram_mib} MiB + 6144 MiB swap"
+fi
 if [[ "${TRAIN:-false}" == true ]]; then
     args+=(--pgo-train)
 elif [[ -f /tmp/pins/profiles/pgo-metadata.json ]]; then
     args+=(--pgo-dir /pins/profiles)
 fi
 python3 -u scripts/build_diagnostics.py run "full-$ARCH" \
-    docker run --rm \
+    docker run --rm "${limits[@]}" \
         -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
         -e CCACHE_DIR=/cache/ccache -e CCACHE_MAXSIZE=600M \
         -e SCCACHE_DIR=/cache/sccache -e SCCACHE_CACHE_SIZE=160M -e CARGO_HOME=/cache/cargo \
