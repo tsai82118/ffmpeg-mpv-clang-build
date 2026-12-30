@@ -314,6 +314,7 @@ if [[ "$PROFILE" == full ]]; then
     export SCCACHE_DIR="${SCCACHE_DIR:-$WORK_DIR/sccache}"
     export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-160M}"
     mkdir -p "$SCCACHE_DIR" "$CARGO_HOME"
+    sccache --zero-stats
 fi
 export CCACHE_COMPRESS="1"
 export CCACHE_COMPILERCHECK="content"
@@ -719,7 +720,10 @@ if [[ "$PROFILE" == full ]]; then
         --mode Official --skip-input-plus --export-licenses-dir "$STAGE_MPV/LICENSES/shaders"
     cp "$SCRIPT_DIR/Sync-MpvShaders.ps1" "$STAGE_MPV/"
     cp "$REPO_ROOT/packages/README-MPV-SHADERS.txt" "$STAGE_MPV/"
-    sccache --show-stats
+    sccache --show-stats | tee "$WORK_DIR/sccache-stats.txt"
+    awk '/^(Cache hits |Cache misses |Cache hit rate |Non-cacheable calls )/ {
+        print "[sccache]", $0
+    }' "$WORK_DIR/sccache-stats.txt"
 fi
 if [[ "$SKIP_SMOKE" -eq 0 ]]; then
     VERIFY_SMOKE_ARGS+=(--smoke)

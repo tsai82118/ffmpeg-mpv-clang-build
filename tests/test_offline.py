@@ -205,6 +205,11 @@ class RepoPolicyTests(unittest.TestCase):
         self.assertIn("needs.train-host-clang-pgo.result == 'skipped'", tc_text)
         self.assertIn("toolchain-host.tar.zst", tc_text)
         self.assertIn("toolchain-host-pgo.tar.zst", tc_text)
+        self.assertIn("bash scripts/ci-host-bolt.sh", tc_text)
+        self.assertNotIn("--clobber", tc_text)
+        order = ["Smoke test pinned image", "publish_toolchain.py stage", "Promote verified GHCR",
+                 "publish_toolchain.py promote", "Generate complete updated", "git add -- toolchain.lock.json"]
+        self.assertEqual(sorted(order, key=tc_text.index), order)
         self.assertIn("${{ steps.meta.outputs.image_name }}:${{ steps.meta.outputs.date_tag }}", tc_text)
         self.assertNotIn(":llvm", tc_text)
         self.assertIsNone(re.search(r"clang_root_(?:\$|\d)", tc_text))
@@ -328,6 +333,15 @@ class RepoPolicyTests(unittest.TestCase):
         self.assertIn("-DLLVM_BUILD_INSTRUMENTED=IR", bt)
         self.assertIn("-DLLVM_VP_COUNTERS_PER_SITE=8", bt)
         self.assertIn('-DLLVM_PROFDATA_FILE="$HOST_PGO_PROFDATA_ABS"', bt)
+        for token in ("-DLLVM_ENABLE_LTO=Thin", "--emit-relocs", "-lmimalloc",
+                      "-DLLVM_PARALLEL_LINK_JOBS=1", "--thinlto-jobs=2", "3lld4coff",
+                      'host_bolt.py" instrument', 'host_bolt.py" optimize'):
+            self.assertIn(token, bt)
+        self.assertEqual(bt.count("-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF"), 3)
+        self.assertIn('OPT_FLAGS="\\$OPT_FLAGS -fno-lto"', bt)
+        ff = (REPO_ROOT / "scripts.d" / "80-ffmpeg.sh").read_text(encoding="utf-8")
+        for token in ("--enable-w32threads", "--disable-pthreads", "HAVE_W32THREADS 1", "HAVE_PTHREADS 0"):
+            self.assertIn(token, ff)
         self.assertIn("-Wl,-Xlink=-opt:lldltopartitions=1", bt)
         self.assertNotIn(" -Xlink=-opt:", bt)
         self.assertIn("CMAKE_C_LINKER_LAUNCHER", bt)
@@ -575,6 +589,25 @@ class ToolchainScriptsTests(unittest.TestCase):
         )
         self.assertIn("`#42`", preserved)
         self.assertIn("`Vec<Option<String>>`", preserved)
+
+    def test_toolchain_candidate_requires_exact_asset_hashes_and_identity(self) -> None:
+        pub = load_module(SCRIPTS_DIR / "publish_toolchain.py", "publish_toolchain_test")
+        with tempfile.TemporaryDirectory() as tmp:
+            pub.DIST = Path(tmp)
+            assets = []
+            for name in sorted(pub.ASSETS):
+                path = pub.DIST / name
+                path.write_bytes(name.encode())
+                assets.append(dict(state="uploaded", size=path.stat().st_size, name=name, digest=pub.sha(path)))
+            draft = dict(id=45, tag_name="toolchain-build-test", draft=True, prerelease=False, assets=assets)
+            pub.verify(draft, draft["tag_name"], 45, public=False)
+            for change in (dict(id=10), dict(draft=False), dict(assets=assets[:-1]),
+                           dict(assets=assets + [assets[0]]), dict(tag_name="stable")):
+                with self.assertRaises(RuntimeError):
+                    pub.verify({**draft, **change}, draft["tag_name"], 45, public=False)
+            (pub.DIST / assets[0]["name"]).write_bytes(b"X" * assets[0]["size"])
+            with self.assertRaises(RuntimeError):
+                pub.verify(draft, draft["tag_name"], 45, public=False)
 
     def test_verify_toolchain_release_with_host_pgo_archive(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

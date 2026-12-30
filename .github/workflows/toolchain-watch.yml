@@ -7,6 +7,8 @@ on:
     paths:
       - "docker/Dockerfile.toolchain"
       - "scripts/build-toolchain.sh"
+      - "scripts/host_bolt.py"
+      - "scripts/ci-host-bolt.sh"
       - "toolchain.lock.json"
   schedule:
     - cron: "0 3 * * 1"

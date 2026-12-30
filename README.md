@@ -1,8 +1,8 @@
-# FFmpeg + mpv Windows x64 Clean-Room Monorepo (LLVM/Clang + 2-Stage IR PGO + GUARD_CF)
+# FFmpeg + mpv Windows x64 Clean-Room Monorepo (LLVM/Clang + Host PGO + ThinLTO + BOLT + GUARD_CF)
 
-版本無關的 **Clean-Room MIT Monorepo**（遠端 Git 採 **SHA-256 object format**，64 碼 commit SHA），以 **零外部第三方建置配方倉依賴** 的方式持續追蹤 **latest stable** 工具鏈：**LLVM/Clang（2-stage Host IR PGO）＋ MinGW-w64 雙架構 sysroots（`x86-64-v3` 與 `x86-64`，全鏈路 `GUARD_CF`）＋ 預編 `libclang_rt.profile` ＋ Rust stable / `cargo-c` ＋ `sccache`**，並以宣告式 **Shell stages（`scripts.d/*.sh` + `packages/manifest.json`）** 建置可公開分發之 **GNU GPL-3.0-or-later** `ffmpeg.exe` / `mpv.exe`。
+版本無關的 **Clean-Room MIT Monorepo**（遠端 Git 採 **SHA-256 object format**，64 碼 commit SHA），以 **零外部第三方建置配方倉依賴** 的方式持續追蹤 **latest stable** 工具鏈：**LLVM/Clang（Host IR PGO + ThinLTO + BOLT + mimalloc）＋ MinGW-w64 雙架構 sysroots（`x86-64-v3` 與 `x86-64`，全鏈路 `GUARD_CF`）＋ 預編 `libclang_rt.profile` ＋ Rust stable / `cargo-c` ＋ `sccache`**，並以宣告式 **Shell stages（`scripts.d/*.sh` + `packages/manifest.json`）** 建置可公開分發之 **GNU GPL-3.0-or-later** `ffmpeg.exe` / `mpv.exe`。
 
-> Version-agnostic clean-room MIT monorepo (Git **SHA-256** object format) continuously tracking **latest stable** **LLVM/Clang (2-stage Host IR PGO)**, **MinGW-w64**, **Rust stable**, **cargo-c**, and **sccache** to publish a GHCR container image, version-free `.tar.zst` archives, pre-trained Host Clang IR PGO profile (`clang-host-pgo.profdata`), and (starting in M1) declarative Shell-stage GPLv3 Windows x64 builds of **FFmpeg** and **mpv**.
+> Version-agnostic clean-room MIT monorepo (Git **SHA-256** object format) continuously tracking **latest stable** **LLVM/Clang (Host IR PGO + ThinLTO + BOLT + mimalloc)**, **MinGW-w64**, **Rust stable**, **cargo-c**, and **sccache** to publish a GHCR container image, version-free `.tar.zst` archives, pre-trained Host Clang IR PGO profile (`clang-host-pgo.profdata`), and (starting in M1) declarative Shell-stage GPLv3 Windows x64 builds of **FFmpeg** and **mpv**.
 
 ---
 
@@ -12,14 +12,14 @@
 
 | Milestone | Scope | Status |
 |---|---|---|
-| **M0** | Repository scaffold (SHA-256 Git), standalone MIT toolchain builder (latest stable), **2-stage Host Clang IR PGO** (3-job split workflow), dynamic latest-stable `sccache` (`.sha256` verified), GHCR container image, version-free `toolchain-latest` `.tar.zst` release, compliance/verification/PGO utilities, offline test suite | **Complete (`toolchain-latest` + public GHCR + `toolchain.lock.json`)** |
+| **M0** | Repository scaffold (SHA-256 Git), standalone MIT toolchain builder (latest stable), **Host IR PGO + ThinLTO + BOLT + mimalloc** (3-job split workflow), dynamic latest-stable `sccache` (`.sha256` verified), GHCR container image, version-free `toolchain-latest` `.tar.zst` release, compliance/verification/PGO utilities, offline test suite | [Rolling toolchain](../../releases/tag/toolchain-latest) and GHCR, pinned by `toolchain.lock.json` |
 | **M1** | Clean-room Shell-stage build engine (`scripts.d/*.sh` + `packages/manifest.json`) with minimal `ffmpeg.exe` + `mpv.exe` passing dual-arch `GUARD_CF` verification | **Minimal verified on nightly and stable, both architectures** |
 | **M2** | Full codec/filter parity (Wave 1/1b/2/VMAF/Wave 3), 25 curated license-audited GLSL shaders, and declarative update watcher | [Full CI passed on nightly and stable, both architectures](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52501306838) |
 | **M3** | ThinLTO with tuned imports, target-side GPLv3 synthetic `lavfi` PGO, resource auto-tuning & cache hygiene | [Previous benchmark passed all 20 jobs](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52607235384). Expanded PGO training and product verification pending M0 updates. |
 
 ### M3 雙架構建置設定
 
-**`x86-64-v3` 與通用 `x86-64` 統一使用 ThinLTO、常用庫 PGO 和相同的匯入門檻。** 完整 GPL 建置將目標端 C/C++、LuaJIT 的 C 程式碼和 Rust crate 交給 LLD 做 ThinLTO。組合語言、預編執行庫與主機工具保留原本的建置方式。兩個架構各用一份 `pgo-clang-<arch>.profdata`，選單和 CI 不再區分 Full LTO 等級。
+**`x86-64-v3` 與通用 `x86-64` 統一使用 ThinLTO、常用庫 PGO 和相同的匯入門檻。** 完整 GPL 建置將目標端 C/C++、LuaJIT 的 C 程式碼和 Rust crate 交給 LLD 做 ThinLTO。組合語言與預編執行庫保留原生機器碼，Linux 主機工具由 M0 獨立最佳化。兩個架構各用一份 `pgo-clang-<arch>.profdata`，選單和 CI 不再區分 Full LTO 等級。
 
 FFmpeg、ffprobe、ffplay 和 mpv 在最終連結時採用 `-import-instr-limit=40`、`-import-hot-multiplier=50` 和 `-import-cold-multiplier=0.0`。一般直接呼叫的匯入預算是 40 條 LLVM IR 指令，熱呼叫是 2,000 條，冷呼叫是 0 條。[LLVM 的匯入規則](https://github.com/llvm/llvm-project/blob/main/llvm/lib/Transforms/IPO/FunctionImport.cpp) 仍允許 `alwaysinline` 等例外。這組設定旨在限制程式碼膨脹並保留熱路徑的最佳化空間。
 
@@ -39,12 +39,15 @@ FFmpeg、ffprobe、ffplay 和 mpv 在最終連結時採用 `-import-instr-limit=
    - **預編 `libclang_rt.profile`**：同時安裝至 `lib/windows/libclang_rt.profile-x86_64.a` 與 `lib/x86_64-pc-windows-gnu/libclang_rt.profile.a`，為 M1/M3 目標端 `pgo-latest` 就緒。
    - **完整 SHA-256 Git 支援**：所有腳本與驗證器皆同時相容 40 碼 SHA-1（部分上游 repo）與 64 碼 SHA-256（本倉庫）。
    - **Host 編譯器路徑隔離**：於 `PATH` 前置 `$CLANG_ROOT/bin` 前即鎖定 Linux 主機 `HOST_CC`/`HOST_CXX`，避免 `gendef`/`widl`/`cppwinrt` 誤抓新建置之 MinGW 預設 Clang。
-2. **2-Stage Host Clang IR PGO（3-Job Split Workflow）**：
+2. **Linux 主機工具採用 IR PGO、ThinLTO、BOLT 和 mimalloc**
    - `resolve-inputs`：驗證輸入並一次解析最新穩定版不可變 commit SHA，確保 Stage 1 與 Stage 2 完全同源。
    - `train-host-clang-pgo`：使用 Ubuntu 24.04 `clang` + `libclang-rt-<N>-dev` + `llvm-<N>` 建置 `-DLLVM_BUILD_INSTRUMENTED=IR`（`-DLLVM_VP_COUNTERS_PER_SITE=8`，排除 build-time `tblgen` 雜訊），以 `x86-64-v3` sysroot 與內建 C17 DSP / C++20 STL / ThinLTO + Full LTO + `ld.lld` 語料進行訓練，產出驗證過的 `clang-host-pgo.profdata` 與 `host-clang-pgo-metadata.json`。
-   - `build-toolchain`：消費 Stage 1 `.profdata`（`-DLLVM_PROFDATA_FILE=...`）建置正式 Stage 2 PGO 最佳化工具鏈、雙 sysroot、Rust `stable`、`cargo-c` 與最新穩定版 `sccache`，推送 GHCR 容器映像並發佈 `toolchain-latest`（含 `toolchain-host-pgo.tar.zst`）。
+   - 第二階段以 IR profile 和 ThinLTO 建置 Clang、LLD 與 LLVM 工具，保留 ELF relocation，隨附 mimalloc。BOLT 依照 IR 計數選取熱點插樁，重跑 C17、C++20、llvm-ar 與 MinGW COFF 連結，再對原始 ELF 重排函式、區塊並分離冷路徑。完成後重新執行兩種架構的冷快取連結。
+   - 同時只允許一個 LLVM 連結，每次最多兩個 ThinLTO 後端。BOLT 單執行緒處理，位址空間受主機與 cgroup 記憶體限制。CI 另配置 8 GiB swap。失敗時停止發佈。
+   - Windows 端依序建置 v3 與通用 sysroot。MinGW CRT、compiler-rt builtins 和 profile runtime 禁用 LTO。libc++、libc++abi、libunwind 使用對應架構的原生最佳化，不加 PGO。FFmpeg 選用 Win32 threads，保留靜態 winpthreads 給需要 POSIX API 的套件。
+   - 每次更新先驗證固定 digest 的 GHCR 映像，再公開獨立候選版並匿名下載，核對九個資產的 SHA-256。切換標籤後再次下載驗證，通過後才清理舊版及產生新鎖檔。工具鏈發佈不會觸發產品 PGO 訓練。
 3. **預裝最新穩定版 `sccache`**：
-   - 官方靜態 `x86_64-unknown-linux-musl` binary（下載時同步核對官方 `.sha256` sidecar），同時收進 `toolchain-rustup.tar.zst`（供 Colab / VM 下載）並安裝至 `docker/Dockerfile.toolchain` 的 `/usr/local/bin/sccache`。
+   - 官方靜態 `x86_64-unknown-linux-musl` binary（下載時同步核對官方 `.sha256` sidecar），同時收進 `toolchain-rustup.tar.zst`（供 Colab / VM 下載）並安裝至 `docker/Dockerfile.toolchain` 的 `/usr/local/bin/sccache`。 完整產品建置會記錄快取命中率與無法快取的呼叫次數。
 4. **兩種預訓練 PGO 釋出邊界**：
    - **Host Clang 編譯器本體 IR PGO**（M0 已實作）：隨 `toolchain-latest` 以 `toolchain-host-pgo.tar.zst` 釋出（含 `clang-host-pgo.profdata` + `host-clang-pgo-metadata.json`）。
    - **目標端 FFmpeg/mpv 合成 `lavfi` PGO（`pgo-latest`）**：M0 已備妥乾淨版 `scripts/pgo_train.py`、`scripts/pgo_release.py`（版本無關檔名 `pgo-clang-<arch>.profdata`）與預編 `libclang_rt.profile`；`build.yml` 的訓練模式會建立及驗證兩個架構的 profile。

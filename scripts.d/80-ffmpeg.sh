@@ -102,6 +102,8 @@ if ! CONF="$probe" "$SRC_DIR/configure" \
     --enable-static \
     --disable-shared \
     --enable-lto=thin \
+    --enable-w32threads \
+    --disable-pthreads \
     --enable-zlib \
     --enable-iconv \
     "${FEATURES[@]}" \
@@ -140,6 +142,9 @@ if ! CONF="$probe" "$SRC_DIR/configure" \
     exit 1
 fi
 
+# Third-party static archives may still need libwinpthread. FFmpeg uses Win32.
+grep -qx '#define HAVE_W32THREADS 1' config.h
+grep -qx '#define HAVE_PTHREADS 0' config.h
 python3 -B "$SCRIPT_DIR/terminal_build.py" build make -j"$JOBS"
 make install
 

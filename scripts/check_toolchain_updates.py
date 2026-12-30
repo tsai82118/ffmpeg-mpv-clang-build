@@ -116,7 +116,10 @@ def definition_sha256(repo_root: Path) -> str:
     dockerfile = repo_root / "docker" / "Dockerfile.toolchain"
     build_script = repo_root / "scripts" / "build-toolchain.sh"
     try:
-        payload = dockerfile.read_bytes() + b"\n" + build_script.read_bytes()
+        payload = b"\n".join(p.read_bytes() for p in (
+            dockerfile, build_script, repo_root / "scripts" / "host_bolt.py",
+            repo_root / "scripts" / "ci-host-bolt.sh",
+        ))
     except OSError as exc:
         raise VerificationError(f"could not read toolchain definition files: {exc}") from exc
     return hashlib.sha256(payload).hexdigest()

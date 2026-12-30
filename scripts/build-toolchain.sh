@@ -109,6 +109,13 @@ if [[ "$HOST_PGO_MODE" == "use" ]]; then
         echo "ERROR: --host-pgo-profdata must point to an existing non-empty .profdata file when --host-pgo-mode use." >&2
         exit 2
     fi
+    HOST_PGO_PROFDATA_ABS="$(realpath "$HOST_PGO_PROFDATA")"
+    HOST_BOLT="$(command -v llvm-bolt || true)"
+    HOST_MERGE_FDATA="$(command -v merge-fdata || true)"
+    HOST_PROFDATA_READER="$(command -v llvm-profdata || true)"
+    for tool in "$HOST_BOLT" "$HOST_MERGE_FDATA" "$HOST_PROFDATA_READER"; do
+        [[ -x "$tool" ]] || { echo "Missing native BOLT, merge-fdata or llvm-profdata" >&2; exit 1; }
+    done
 fi
 
 # Capture Linux host compilers BEFORE prepending $CLANG_ROOT/bin to PATH so host tools
@@ -454,6 +461,9 @@ else
     fi
     if [[ "\${LTO:-1}" != "0" ]]; then
         LTO_FLAGS="-flto=thin"
+    else
+        # Keep sysroot runtime objects native even if a subproject adds IPO.
+        OPT_FLAGS="\$OPT_FLAGS -fno-lto"
     fi
 fi
 exec "\$PROG" \$LTO_FLAGS \$ARCH_FLAGS "\$@" \$FLAGS \$OPT_FLAGS \$CLANG_GC ${linker} \$SKIP_OPT
@@ -657,11 +667,10 @@ if [[ -n "$SEED_CACHE_DIR" && -d "$SEED_CACHE_DIR" && -z "$LOCK_FILE" ]]; then
     fi
 fi
 
-MIMALLOC_SO=""
-if [[ -f "/usr/lib/x86_64-linux-gnu/libmimalloc.so.2" ]]; then
-    MIMALLOC_SO="/usr/lib/x86_64-linux-gnu/libmimalloc.so.2"
-elif [[ -f "/usr/lib/libmimalloc.so" ]]; then
-    MIMALLOC_SO="/usr/lib/libmimalloc.so"
+MIMALLOC_SO="$("$HOST_CC" -print-file-name=libmimalloc.so)"
+if [[ ! -f "$MIMALLOC_SO" ]]; then
+    MIMALLOC_SO=""
+    [[ "$HOST_PGO_MODE" != use ]] || { echo "libmimalloc-dev is required for the release driver" >&2; exit 1; }
 fi
 
 # 1. Fetch LLVM/Clang source & build Host LLVM/Clang + LLD
@@ -705,11 +714,15 @@ LINK_LAUNCH_EOF
             -DLLVM_PROFILE_DATA_DIR="$WORK_DIR/pgo-stage1-build-raw"
         )
     elif [[ "$HOST_PGO_MODE" == "use" ]]; then
-        HOST_PGO_PROFDATA_ABS="$(cd "$(dirname "$HOST_PGO_PROFDATA")" && pwd)/$(basename "$HOST_PGO_PROFDATA")"
+        # Bound host ThinLTO separately from Ninja. BOLT needs the original
+        # executable's symbols and relocations, without pre-link folding.
+        LLVM_EXE_LINKER_FLAGS="-fuse-ld=lld -Wl,--emit-relocs,--threads=2,--thinlto-jobs=2 -Wl,--push-state,--no-as-needed -lmimalloc -Wl,--pop-state"
         LLVM_C_FLAGS="${LLVM_C_FLAGS} -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-backend-plugin"
         LLVM_CXX_FLAGS="${LLVM_CXX_FLAGS} -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-backend-plugin"
         LLVM_PGO_CMAKE_ARGS=(
             -DLLVM_PROFDATA_FILE="$HOST_PGO_PROFDATA_ABS"
+            -DLLVM_ENABLE_LTO=Thin
+            '-DCMAKE_INSTALL_RPATH=$ORIGIN/../lib'
         )
     fi
     toolchain_phase_begin "llvm-host" "$LLVM_BUILD"
@@ -735,7 +748,7 @@ LINK_LAUNCH_EOF
         -DLLVM_ENABLE_LIBXML2=OFF \
         -DLLVM_ENABLE_LIBEDIT=OFF \
         -DLLVM_ENABLE_LIBPFM=OFF \
-        -DLLVM_ENABLE_LTO=OFF \
+        -DLLVM_PARALLEL_LINK_JOBS=1 \
         -DCLANG_ENABLE_STATIC_ANALYZER=OFF \
         -DCLANG_ENABLE_ARCMT=OFF \
         -DLLVM_INCLUDE_TESTS=OFF \
@@ -769,6 +782,17 @@ LINK_LAUNCH_EOF
     "${LD_PRELOAD_ARGS[@]}" ninja -C "$LLVM_BUILD" -j "$JOBS"
     unset CI_LINK_METRICS CI_LINK_PHASE CI_LINK_TRACE
     ninja -C "$LLVM_BUILD" -j "$JOBS" install
+    if [[ "$HOST_PGO_MODE" == use ]]; then
+        grep -E '^LLVM_ENABLE_LTO:[^=]+=Thin$' "$LLVM_BUILD/CMakeCache.txt"
+        soname="$(objdump -p "$MIMALLOC_SO" | awk '$1 == "SONAME" {print $2}')"
+        [[ "$soname" =~ ^libmimalloc\.so(\.[0-9]+)*$ ]]
+        install -m 0644 -D "$MIMALLOC_SO" "$CLANG_ROOT/lib/$soname"
+        for driver in clang ld.lld llvm-ar; do
+            readelf -d "$CLANG_ROOT/bin/$driver" | grep -F "[$soname]"
+            loaded="$(ldd "$CLANG_ROOT/bin/$driver" | awk -v n="$soname" '$1 == n {print $3}')"
+            [[ "$loaded" -ef "$CLANG_ROOT/lib/$soname" ]] || { echo "Wrong allocator for $driver: $loaded" >&2; exit 1; }
+        done
+    fi
     toolchain_phase_end
     rm -f "$LINK_MEASURE_LAUNCHER"
     LINK_MEASURE_LAUNCHER=""
@@ -949,8 +973,9 @@ for arch in "${SYSROOT_ARCH_LIST[@]}"; do
     BUILTINS_BUILD="$WORK_DIR/build-compiler-rt-builtins-${arch}"
     rm -rf "$BUILTINS_BUILD"
     toolchain_phase_begin "sysroot-${arch}-builtins" "$BUILTINS_BUILD"
-    CONF=1 cmake -S "$LLVM_SRC/compiler-rt/lib/builtins" -B "$BUILTINS_BUILD" -G Ninja \
+    CONF=1 LTO=0 cmake -S "$LLVM_SRC/compiler-rt/lib/builtins" -B "$BUILTINS_BUILD" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
         -DCMAKE_INSTALL_PREFIX="$CLANG_ROOT/lib/clang/${CLANG_VER}" \
         -DCMAKE_C_COMPILER="${TARGET_ARCH}-clang" \
         -DCMAKE_CXX_COMPILER="${TARGET_ARCH}-clang++" \
@@ -979,8 +1004,10 @@ for arch in "${SYSROOT_ARCH_LIST[@]}"; do
     LIBCXX_BUILD="$WORK_DIR/build-libcxx-${arch}"
     rm -rf "$LIBCXX_BUILD"
     toolchain_phase_begin "sysroot-${arch}-libcxx" "$LIBCXX_BUILD"
-    CONF=1 cmake -S "$LLVM_SRC/runtimes" -B "$LIBCXX_BUILD" -G Ninja \
+    CONF=1 LTO=0 cmake -S "$LLVM_SRC/runtimes" -B "$LIBCXX_BUILD" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+        -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG -march=${arch} -fno-lto" \
         -DCMAKE_INSTALL_PREFIX="$SYSROOT_DIR" \
         -DCMAKE_C_COMPILER="${TARGET_ARCH}-clang" \
         -DCMAKE_CXX_COMPILER="${TARGET_ARCH}-clang++" \
@@ -1244,6 +1271,8 @@ int main() {
 PIPELINE_CPP
 
     log "Running Host Clang IR PGO training suite (ThinLTO + Full LTO + x86-64-v3 + x86-64 + GUARD_CF + LLD)"
+    rm -rf "$sysroot_v3/thinlto"
+    install_cross_wrappers x86-64-v3 "$sysroot_v3" "$CLANG_ROOT"
     # Pass A: ThinLTO x86-64-v3
     LTO=1 "${TARGET_ARCH}-clang" -std=c17 -O3 -march=x86-64-v3 -mguard=cf -flto=thin -c "$suite_dir/dsp_video.c" -o "$suite_dir/dsp_video_v3.o"
     LTO=1 "${TARGET_ARCH}-clang" -std=c17 -O3 -march=x86-64-v3 -mguard=cf -flto=thin -c "$suite_dir/dsp_audio_cabac.c" -o "$suite_dir/dsp_audio_v3.o"
@@ -1258,6 +1287,10 @@ PIPELINE_CPP
     "${TARGET_ARCH}-strip" "$suite_dir/train_thin_v3.exe" || true
 
     # Pass B: ThinLTO baseline x86-64 (exercises non-AVX2 codegen/ISel)
+    if [[ "$HOST_PGO_MODE" == use ]]; then
+        rm -rf "$OUT_DIR/sysroot-x86-64/thinlto"
+        install_cross_wrappers x86-64 "$OUT_DIR/sysroot-x86-64" "$CLANG_ROOT"
+    fi
     LTO=1 "${TARGET_ARCH}-clang" -std=c17 -O3 -march=x86-64 -mguard=cf -flto=thin -c "$suite_dir/dsp_video.c" -o "$suite_dir/dsp_video_base.o"
     LTO=1 "${TARGET_ARCH}-clang" -std=c17 -O3 -march=x86-64 -mguard=cf -flto=thin -c "$suite_dir/dsp_audio_cabac.c" -o "$suite_dir/dsp_audio_base.o"
     LTO=1 "${TARGET_ARCH}-clang++" -std=c++20 -O3 -march=x86-64 -mguard=cf -flto=thin -c "$suite_dir/pipeline.cpp" -o "$suite_dir/pipeline_base.o"
@@ -1266,15 +1299,20 @@ PIPELINE_CPP
         -Wl,--guard-cf -o "$suite_dir/train_thin_base.exe"
 
     # Pass C: Full LTO x86-64-v3 (matches single-partition UCRT-safe Full LTO link)
-    LTO=0 "${TARGET_ARCH}-clang" -std=c17 -O3 -march=x86-64-v3 -mguard=cf -flto=full -c "$suite_dir/dsp_video.c" -o "$suite_dir/dsp_video_full.o"
-    LTO=0 "${TARGET_ARCH}-clang" -std=c17 -O3 -march=x86-64-v3 -mguard=cf -flto=full -c "$suite_dir/dsp_audio_cabac.c" -o "$suite_dir/dsp_audio_full.o"
-    LTO=0 "${TARGET_ARCH}-clang++" -std=c++20 -O3 -march=x86-64-v3 -mguard=cf -flto=full -c "$suite_dir/pipeline.cpp" -o "$suite_dir/pipeline_full.o"
-    LTO=0 "${TARGET_ARCH}-clang++" -O3 -march=x86-64-v3 -mguard=cf -flto=full \
+    install_cross_wrappers x86-64-v3 "$sysroot_v3" "$CLANG_ROOT"
+    LTO=1 "${TARGET_ARCH}-clang" -std=c17 -O3 -march=x86-64-v3 -mguard=cf -flto=full -c "$suite_dir/dsp_video.c" -o "$suite_dir/dsp_video_full.o"
+    LTO=1 "${TARGET_ARCH}-clang" -std=c17 -O3 -march=x86-64-v3 -mguard=cf -flto=full -c "$suite_dir/dsp_audio_cabac.c" -o "$suite_dir/dsp_audio_full.o"
+    LTO=1 "${TARGET_ARCH}-clang++" -std=c++20 -O3 -march=x86-64-v3 -mguard=cf -flto=full -c "$suite_dir/pipeline.cpp" -o "$suite_dir/pipeline_full.o"
+    LTO=1 "${TARGET_ARCH}-clang++" -O3 -march=x86-64-v3 -mguard=cf -flto=full \
         "$suite_dir/pipeline_full.o" "$suite_dir/dsp_video_full.o" "$suite_dir/dsp_audio_full.o" \
         -Wl,-Xlink=-opt:lldltopartitions=1 -Wl,--guard-cf -o "$suite_dir/train_full_v3.exe"
 
     # Ensure sysroot_v3 was not polluted with stale temp files
     rm -rf "$suite_dir" "$sysroot_v3/thinlto"
+    if [[ "$HOST_PGO_MODE" == use ]]; then
+        rm -rf "$OUT_DIR/sysroot-x86-64/thinlto"
+        install_cross_wrappers x86-64 "$OUT_DIR/sysroot-x86-64" "$CLANG_ROOT"
+    fi
 }
 
 if [[ "$HOST_PGO_MODE" == "train" ]]; then
@@ -1308,6 +1346,10 @@ if [[ "$HOST_PGO_MODE" == "train" ]]; then
     log "Merging ${#NON_EMPTY_RAW[@]} Stage 1 Host Clang .profraw file(s) with $HOST_LLVM_PROFDATA"
     "$HOST_LLVM_PROFDATA" merge -sparse -o "$HOST_PGO_OUT_TMP" "${NON_EMPTY_RAW[@]}"
     mv -f "$HOST_PGO_OUT_TMP" "$HOST_PGO_OUT"
+    "$HOST_LLVM_PROFDATA" show --all-functions "$HOST_PGO_OUT" > "$WORK_DIR/ir-functions.txt"
+    grep -q '3lld4coff' "$WORK_DIR/ir-functions.txt"
+    grep -qi 'thinlto' "$WORK_DIR/ir-functions.txt"
+    log "Sparse IR profile includes COFF and ThinLTO"
 
     PROF_SHOW="$("$HOST_LLVM_PROFDATA" show --topn=10 "$HOST_PGO_OUT")"
     printf '%s\n' "$PROF_SHOW"
@@ -1389,6 +1431,7 @@ if [[ ! -f "$PROFILE_WIN_PATH" || ! -f "$PROFILE_GNU_PATH" ]]; then
     toolchain_phase_begin "compiler-rt-profile" "$PROF_BUILD"
     CONF=1 LTO=0 cmake -S "$LLVM_SRC/compiler-rt" -B "$PROF_BUILD" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
         -DCMAKE_SYSTEM_NAME=Windows \
         -DCMAKE_C_COMPILER="${TARGET_ARCH}-clang" \
         -DCMAKE_CXX_COMPILER="${TARGET_ARCH}-clang++" \
@@ -1432,6 +1475,19 @@ if [[ ! -f "$BUILTINS_A" ]]; then
 fi
 
 relocate_clang_symlinks "$CLANG_ROOT/bin"
+
+if [[ "$HOST_PGO_MODE" == use && ! -s "$CLANG_ROOT/host-optimization.json" ]]; then
+    toolchain_phase_begin "host-bolt"
+    BOLT_ARGS=(--bin-dir "$CLANG_ROOT/bin" --work "$(mktemp -d "$WORK_DIR/bolt.XXXXXXXX")"
+        --profile "$HOST_PGO_PROFDATA_ABS" --profdata-tool "$HOST_PROFDATA_READER"
+        --bolt "$HOST_BOLT" --merge "$HOST_MERGE_FDATA")
+    python3 -B "$SCRIPT_DIR/host_bolt.py" instrument "${BOLT_ARGS[@]}"
+    run_host_clang_pgo_training_suite
+    python3 -B "$SCRIPT_DIR/host_bolt.py" optimize "${BOLT_ARGS[@]}"
+    # Re-run both cold-cache COFF links on the final, uninstrumented tools.
+    run_host_clang_pgo_training_suite
+    toolchain_phase_end
+fi
 
 CROSS_CLANG="$CLANG_ROOT/bin/${TARGET_ARCH}-clang"
 if [[ ! -x "$CROSS_CLANG" ]]; then
