@@ -15,7 +15,7 @@
 | **M0** | Repository scaffold (SHA-256 Git), standalone MIT toolchain builder (latest stable), **Host IR PGO + ThinLTO + BOLT + mimalloc** (3-job split workflow), dynamic latest-stable `sccache` (`.sha256` verified), GHCR container image, version-free `toolchain-latest` `.tar.zst` release, compliance/verification/PGO utilities, offline test suite | [Rolling toolchain](../../releases/tag/toolchain-latest) and GHCR, pinned by `toolchain.lock.json` |
 | **M1** | Clean-room Shell-stage build engine (`scripts.d/*.sh` + `packages/manifest.json`) with minimal `ffmpeg.exe` + `mpv.exe` passing dual-arch `GUARD_CF` verification | **Minimal verified on nightly and stable, both architectures** |
 | **M2** | Full codec/filter parity (Wave 1/1b/2/VMAF/Wave 3), 25 curated license-audited GLSL shaders, and declarative update watcher | [Full CI passed on nightly and stable, both architectures](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52501306838) |
-| **M3** | ThinLTO with tuned imports, target-side GPLv3 synthetic `lavfi` PGO, resource auto-tuning & cache hygiene | [Previous benchmark passed all 20 jobs](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52607235384). Expanded PGO training and product verification pending M0 updates. |
+| **M3** | ThinLTO with tuned imports, target-side GPLv3 synthetic `lavfi` PGO, resource auto-tuning & cache hygiene | [Previous benchmark passed all 20 jobs](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52607235384). Expanded product PGO training is on hold. |
 
 ### M3 雙架構建置設定
 
@@ -25,11 +25,13 @@ FFmpeg、ffprobe、ffplay 和 mpv 在最終連結時採用 `-import-instr-limit=
 
 目標端 PGO 涵蓋 **14 個建置階段**，包括 SVT-AV1、libaom、libvpx、x265、x264、libjxl、libopus、libass、zimg、libsoxr、VMAF、libplacebo、FFmpeg 和 mpv。FFmpeg 內的 libavfilter、libavcodec、libswscale 和 libswresample 共用 FFmpeg 的來源版本。18 個合成案例涵蓋軟體編解碼、重度 CPU 濾鏡、ASS 繪製、縮放、音訊重取樣、探測及播放。每個案例都須成功並產生非空計數檔，才能合併該架構的資料。
 
-**目前暫緩重訓，待 M0 工具調整後再驗證新配置的完整產品。** 一般 CI 有相容的雙架構資料時會自動回用。缺少資料、超過有效期或只涵蓋舊版五個目標時，CI 保留上述 ThinLTO 設定，略過 PGO 且不自動重訓。手動指定不相容的 `--pgo-dir` 會報錯。[歷史實測報告](docs/m3-lto.md) 保留原先 15 組冷建置、30 個 ZIP 與同機編解碼量測，尚無新配置的效能或體積數據。
+**M3 產品重訓仍暫緩，新配置尚待完整建置驗收。** 一般 CI 有相容的雙架構資料時會自動回用。缺少資料、超過有效期或只涵蓋舊版五個目標時，CI 保留上述 ThinLTO 設定，略過 PGO 且不自動重訓。手動指定不相容的 `--pgo-dir` 會報錯。[歷史實測報告](docs/m3-lto.md) 保留原先 15 組冷建置、30 個 ZIP 與同機編解碼量測，尚無新配置的效能或體積數據。
 
 ---
 
 ## M0 核心設計亮點 / Key M0 Capabilities
+
+**2026-12-30 工具鏈已公開驗證。** [M0 建置 #5](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52701852118) 完成兩階段編譯、BOLT 和固定映像的離線測試。切換 Release 標籤時遇到 HTTP 403，原工作流因此仍顯示失敗。後續沿用同一批成品完成切換，從 [toolchain-latest](https://github.com/tsai82118/ffmpeg-mpv-clang-build/releases/tag/toolchain-latest) 匿名下載九個檔案並逐一核對 SHA-256。[鎖檔](toolchain.lock.json) 記錄原始建置提交、映像 digest 和校驗清單雜湊。
 
 1. **獨立 MIT 工具鏈建置器（`scripts/build-toolchain.sh`，全元件預設 latest stable）**：
    - 僅拉取授權明確之上游原始碼並動態解析最新穩定版：`llvm/llvm-project`（最新 `llvmorg-X.Y.Z`，`Apache-2.0 WITH LLVM-exception`）、`mingw-w64/mingw-w64`（最新 `vX.Y.Z`，`ZPL-2.1 AND MIT` / `Public Domain`）、`microsoft/cppwinrt`（`MIT`）、`microsoft/windows-rs` `Windows.winmd`（`Apache-2.0`）、Rust / Cargo（`stable`，鎖定至實測 `X.Y.Z`，`MIT OR Apache-2.0`）、`lu-zero/cargo-c`（`releases/latest`，`MIT`）、`mozilla/sccache`（最新 `vX.Y.Z` 並核對官方 `.sha256`，`Apache-2.0`）。
@@ -151,7 +153,7 @@ gh workflow run toolchain.yml --repo tsai82118/ffmpeg-mpv-clang-build --ref main
 
 1. 預設的 `--action verify` 不寫入遠端。以 CI 記錄的 Release ID、提交、校驗清單雜湊與映像 digest 核對公開下載，從建置當時的輸入鎖檔與 Git 物件產生 `verified-toolchain.lock.json` 預覽。日期標籤及 latest 必須指向同一 digest。
 2. 使用相同參數及 `--action promote` 恢復切換。先保留舊版對應標籤，只把 Release 綁到已存在的 Git 標籤，滾動標籤僅允許快轉。可在中斷後重試，無需重編、重新封裝或擴大權限。
-3. 確認 `toolchain-latest` 九個檔案均可下載並再次核對 SHA-256，才將預覽套用至 `toolchain.lock.json`。稽核並提交鎖檔後，`--action retire` 會重新核對版本與 ID，僅淘汰已被取代的舊工具鏈。
+3. 確認 `toolchain-latest` 九個檔案均可下載並再次核對 SHA-256，才將預覽套用至 `toolchain.lock.json`。稽核、提交並推送鎖檔後，`--action retire` 會重新核對分支、鎖檔、公開下載及 Release ID，僅淘汰已被取代的舊工具鏈。未推送鎖檔時保留舊版。
 
 ### 下載預編譯工具鏈與 Host Clang PGO（Ubuntu 24.04+，`glibc >= 2.39`）
 

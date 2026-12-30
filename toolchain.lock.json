@@ -1,7 +1,7 @@
 {
   "toolchain_builder": "standalone-mit",
   "image_repo": "ghcr.io/tsai82118/ffmpeg-mpv-clang-build/toolchain",
-  "image_digest": "sha256:1785bf55dc72ca50a849a15d65c8c57917ea1360e804792503f9c5dba1109a59",
+  "image_digest": "sha256:9b9402627fe629bc898100839f35546a9bd11822a5fc5564a5b8da557faaa2d0",
   "clang_version": "23",
   "clang_full_version": "23.1.8",
   "llvm_commit": "8bd1f7f0e77138b8a5a310dd1d74e74510aa32a3",
@@ -12,5 +12,7 @@
   "mingw_version": "v14.0.0",
   "cargo_c_version": "v0.10.28",
   "sccache_version": "v0.23.0",
-  "definition_sha256": "109cf04dbb418d2d7de7d7dedf9051023956b805a83c6680efe5c87f8cb4f0c0"
+  "definition_sha256": "39e8c634453bcb9e28a0b528da3d2b4fa377fceac0325a75bebbf3dc229a0cda",
+  "builder_commit": "1737beb62952e81a1ecda64c9452e652db52145cc2cde1224d4443f24c37937d",
+  "sums_sha256": "79d6a60799437f93c72c9043741b2bb9e43c1be7009114750a2bdd30f3a5f70e"
 }
