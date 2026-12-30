@@ -15,13 +15,17 @@
 | **M0** | Repository scaffold (SHA-256 Git), standalone MIT toolchain builder (latest stable), **2-stage Host Clang IR PGO** (3-job split workflow), dynamic latest-stable `sccache` (`.sha256` verified), GHCR container image, version-free `toolchain-latest` `.tar.zst` release, compliance/verification/PGO utilities, offline test suite | **Complete (`toolchain-latest` + public GHCR + `toolchain.lock.json`)** |
 | **M1** | Clean-room Shell-stage build engine (`scripts.d/*.sh` + `packages/manifest.json`) with minimal `ffmpeg.exe` + `mpv.exe` passing dual-arch `GUARD_CF` verification | **Minimal verified on nightly and stable, both architectures** |
 | **M2** | Full codec/filter parity (Wave 1/1b/2/VMAF/Wave 3), 25 curated license-audited GLSL shaders, and declarative update watcher | [Full CI passed on nightly and stable, both architectures](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52501306838) |
-| **M3** | Selective Full LTO, target-side pure GPLv3 synthetic `lavfi` PGO (`pgo-latest`), resource auto-tuning & cache hygiene | [Stable benchmark passed all 20 jobs](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52607235384). ThinLTO and Tiers 0–3 verified. Publication and cutover pending. |
+| **M3** | ThinLTO with tuned imports, target-side GPLv3 synthetic `lavfi` PGO, resource auto-tuning & cache hygiene | [Previous benchmark passed all 20 jobs](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52607235384). Expanded PGO training and product verification pending M0 updates. |
 
-### M3 實測結論
+### M3 雙架構建置設定
 
-**GitHub Free 日常建置建議維持 ThinLTO（`full_lto_tier=off`）。** 兩個架構共完成 15 組完整冷建置、30 個 ZIP 與兩組 PGO 訓練。13 組候選各與同機 ThinLTO 交替實測 H.264、HEVC、AV1 和 VP9，另在 Windows 原生環境複測 v3。
+**`x86-64-v3` 與通用 `x86-64` 統一使用 ThinLTO、常用庫 PGO 和相同的匯入門檻。** 完整 GPL 建置將目標端 C/C++、LuaJIT 的 C 程式碼和 Rust crate 交給 LLD 做 ThinLTO。組合語言、預編執行庫與主機工具保留原本的建置方式。兩個架構各用一份 `pgo-clang-<arch>.profdata`，選單和 CI 不再區分 Full LTO 等級。
 
-若優先縮小下載量且已有相容的訓練資料，可選 **Tier 2 + PGO**。相對 ThinLTO，v3 與 baseline 的 ZIP 合計各小 2.73% 和 2.97%，峰值記憶體各增加約 45% 和 42%，八項吞吐量平均各提升 0.62% 和 1.78%。Tier 3 + PGO 在兩個架構都只再省不到 1 MiB。詳見[各組建置時間、峰值記憶體、成品大小、逐項 fps 和量測限制](docs/m3-lto.md)。
+FFmpeg、ffprobe、ffplay 和 mpv 在最終連結時採用 `-import-instr-limit=40`、`-import-hot-multiplier=50` 和 `-import-cold-multiplier=0.0`。一般直接呼叫的匯入預算是 40 條 LLVM IR 指令，熱呼叫是 2,000 條，冷呼叫是 0 條。[LLVM 的匯入規則](https://github.com/llvm/llvm-project/blob/main/llvm/lib/Transforms/IPO/FunctionImport.cpp) 仍允許 `alwaysinline` 等例外。這組設定旨在限制程式碼膨脹並保留熱路徑的最佳化空間。
+
+目標端 PGO 涵蓋 **14 個建置階段**，包括 SVT-AV1、libaom、libvpx、x265、x264、libjxl、libopus、libass、zimg、libsoxr、VMAF、libplacebo、FFmpeg 和 mpv。FFmpeg 內的 libavfilter、libavcodec、libswscale 和 libswresample 共用 FFmpeg 的來源版本。18 個合成案例涵蓋軟體編解碼、重度 CPU 濾鏡、ASS 繪製、縮放、音訊重取樣、探測及播放。每個案例都須成功並產生非空計數檔，才能合併該架構的資料。
+
+**目前暫緩重訓，待 M0 工具調整後再驗證新配置的完整產品。** 一般 CI 有相容的雙架構資料時會自動回用。缺少資料、超過有效期或只涵蓋舊版五個目標時，CI 保留上述 ThinLTO 設定，略過 PGO 且不自動重訓。手動指定不相容的 `--pgo-dir` 會報錯。[歷史實測報告](docs/m3-lto.md) 保留原先 15 組冷建置、30 個 ZIP 與同機編解碼量測，尚無新配置的效能或體積數據。
 
 ---
 
@@ -66,8 +70,8 @@
 | M2a | 依 manifest 的相依順序建置 Wave 1／1b／2、Rust 和 VMAF。保留 x264 8+10-bit、x265 8+10+12-bit 及 VMAF 內建模型檢查。 |
 | M2b | 加入 Wave 3 的 21 項功能。在 Wine 驗證註冊與合成輸出，再重驗 ZIP、PE、授權及雜湊。 |
 | M2c | mpv 內附 25 支預設關閉的 GLSL。比對兩個架構的 shader 雜湊與來源。[`check-updates.yml`](.github/workflows/check-updates.yml) 進入預設分支後每日輸出 JSON 和 Markdown，僅報告候選更新。 |
-| M3a | `full_lto_tier` 預設 `off`，保留 ThinLTO。可選 `auto` 或 `0` 到 `3`。每包的 `build-report.json` 記錄實際選用的套件。Windows 連結器依鎖定與即時記憶體狀況控制併發。 |
-| M3b | 選定單一頻道並開啟 `pgo_training`。僅用 `gplv3-synthetic-lavfi` 訓練 x265、VMAF、libplacebo、FFmpeg、mpv。v3 先查 AVX2。驗證兩架構的來源、工具鏈、大小和雜湊後才可發佈 `pgo-latest`。一般建置會檢查並使用七天內的相容資料。 |
+| M3a | 完整產品統一採用 ThinLTO。每包的 `build-report.json` 記錄 `LtoMode`、`ThinLtoImportFlags`、`OptimizationProfile` 和 `PgoPackages`。連結器仍依鎖定與即時記憶體狀況控制併發。 |
+| M3b | 訓練須手動選定單一頻道並開啟 `pgo_training`，僅用 `gplv3-synthetic-lavfi`。v3 先查 AVX2。驗證兩架構的目標、來源、工具鏈、大小和雜湊後才可發佈 `pgo-latest`。一般 CI 只回用未滿七天的相容資料。 |
 | M3c | 每個頻道與架構的 ccache、sccache 和 Cargo 合計上限 900 MiB。四路分攤 repo 目前用量距 9 GB 的剩餘額度，無法取得用量時跳過儲存。快取寫入成功後只清理同一分支的舊世代。交接 artifact 保留 1 天並在流程結束時清除。 |
 
 預設 `publish=false`，CI 僅交接驗證結果與來源資料。只有在 `main` 手動開啟發佈並通過兩個架構的驗證後，發佈工作才有寫入 Release 的權限。訓練模式只交接 profile 與對應紀錄。Stable 檔名含產品、版本與 UTC 時間戳，兩個產品分別保留最近兩個版本，並在遠端檔案大小與雜湊驗證成功後才清理舊檔。

@@ -17,8 +17,10 @@ from typing import Any
 
 if __package__:
     from .release_revisions import merge_revisions
+    from .target_policy import FFMPEG_COMPONENTS, PGO_PACKAGES
 else:
     from release_revisions import merge_revisions
+    from target_policy import FFMPEG_COMPONENTS, PGO_PACKAGES
 
 
 CLANG_VER_RE = re.compile(r"^[0-9]{1,3}$")
@@ -27,14 +29,8 @@ GIT_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 DATE_TAG_RE = re.compile(r"^[0-9]{8}$")
 VALID_ARCHES = ("x86-64-v3", "x86-64")
-REQUIRED_HOT_TARGETS = ("x265", "vmaf", "libplacebo", "ffmpeg", "mpv")
-REQUIRED_UPSTREAM_KEYS = (
-    "ffmpeg",
-    "mpv",
-    "x265",
-    "vmaf",
-    "libplacebo",
-)
+REQUIRED_UPSTREAM_KEYS = PGO_PACKAGES
+REQUIRED_HOT_TARGETS = REQUIRED_UPSTREAM_KEYS + FFMPEG_COMPONENTS
 PGO_LICENSE = "gplv3-synthetic-lavfi"
 PGO_FILENAME_RE = re.compile(r"^pgo-clang-(x86-64-v3|x86-64)\.profdata$")
 SUMS_LINE_RE = re.compile(
@@ -94,6 +90,10 @@ def _validate_git_sha(sha: object, label: str) -> str:
 def _write_json(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+def _covers_targets(targets: object) -> bool:
+    return isinstance(targets, list) and all(t in targets for t in REQUIRED_HOT_TARGETS)
 
 
 def decide_pgo(
@@ -160,6 +160,12 @@ def decide_pgo(
         return {"should_pgo": True, "reason": "cfg_enabled != true", "age_days": age_days}
     if prev.get("license") != PGO_LICENSE:
         return {"should_pgo": True, "reason": f"license != {PGO_LICENSE}", "age_days": age_days}
+    if not _covers_targets(prev.get("hot_targets")):
+        return {"should_pgo": True, "reason": "incomplete PGO hot_targets", "age_days": age_days}
+    try:
+        _validate_upstream_commits(prev.get("upstream_commits"))
+    except ValueError as exc:
+        return {"should_pgo": True, "reason": str(exc), "age_days": age_days}
 
     archives = prev.get("archives")
     if not isinstance(archives, dict):
@@ -304,8 +310,7 @@ def assemble_pgo_release(
         if desc.get("license") != PGO_LICENSE:
             raise ValueError(f"license must be {PGO_LICENSE!r} in {desc_path}: {desc.get('license')!r}")
 
-        hot_targets = desc.get("hot_targets")
-        if not isinstance(hot_targets, list) or not all(t in hot_targets for t in REQUIRED_HOT_TARGETS):
+        if not _covers_targets(desc.get("hot_targets")):
             raise ValueError(f"hot_targets in {desc_path} must cover {list(REQUIRED_HOT_TARGETS)}")
 
         commits = _validate_upstream_commits(desc.get("upstream_commits"))
@@ -474,8 +479,7 @@ def verify_pgo_manifest(
         raise ValueError(f"pgo-metadata license must be {PGO_LICENSE!r} (got {metadata.get('license')!r})")
     _validate_git_sha(metadata.get("builder_commit"), "builder_commit")
 
-    hot_targets = metadata.get("hot_targets")
-    if not isinstance(hot_targets, list) or not all(t in hot_targets for t in REQUIRED_HOT_TARGETS):
+    if not _covers_targets(metadata.get("hot_targets")):
         raise ValueError("pgo-metadata hot_targets missing required entries")
 
     upstream_commits = _validate_upstream_commits(metadata.get("upstream_commits"))

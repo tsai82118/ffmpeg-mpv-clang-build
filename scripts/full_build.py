@@ -10,6 +10,7 @@ import zipfile
 
 from manifest_tool import GIT_SHA_RE, sha256_file
 from release_revisions import check_archives, merge_revisions
+from target_policy import PGO_PACKAGES, THINLTO_IMPORT_FLAGS
 
 ARCHES = ("x86-64-v3", "x86-64")
 PRODUCTS = ("ffmpeg", "mpv")
@@ -43,11 +44,16 @@ def inspect_build(root, arch, stamp):
                 "FFmpegCommit": revisions["ffmpeg_commit"],
                 "ManifestSha256": revisions["manifest_sha256"],
                 "ToolchainDigest": revisions["toolchain_digest"],
+                "LtoMode": "thin", "ThinLtoImportFlags": list(THINLTO_IMPORT_FLAGS),
             }.items():
                 require(report.get(key) == expected, f"{name}: mismatched {key}")
             binaries = ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe") if product == "ffmpeg" else ("mpv.exe", "mpv.com")
             require(set(report["SHA256"]) == set(binaries), f"{name}: unexpected binary inventory")
-            require(report["OptimizationProfile"] in ("default", "pgo"), f"{name}: training build")
+            profile = report["OptimizationProfile"]
+            require(profile in ("default", "pgo"), f"{name}: training build")
+            require(report.get("PgoPackages") == (list(PGO_PACKAGES) if profile == "pgo" else []),
+                    f"{name}: incorrect PGO package list")
+            require(result.setdefault("optimization", profile) == profile, "cross-product PGO mismatch")
             for binary in binaries:
                 with archive.open(binary) as stream:
                     digest_exe = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -85,12 +91,16 @@ def compare(root, pin, builder, stamp, publish):
         sources.update({extra["name"]: extra["commit"] for extra in value["extra_repos"]})
     require(sources == merged["upstream_commits"], "build differs from resolved inputs")
     previous = None
+    optimization = None
     if publish:
         check_archives(paths)
     for arch, path in paths.items():
         summary = json.loads((path.parent / "summary.json").read_bytes())
         if publish:
             require(summary == inspect_build(path.parent, arch, stamp), "handoff changed")
+        require(summary["optimization"] in ("default", "pgo"), "invalid optimization profile")
+        require(optimization is None or summary["optimization"] == optimization, "cross-arch PGO mismatch")
+        optimization = summary["optimization"]
         require(previous is None or summary["shaders"] == previous, "cross-arch shader mismatch")
         previous = summary["shaders"]
         for product in PRODUCTS:

@@ -181,6 +181,8 @@ def build_training_steps(work_dir: Path, has_vmaf: bool) -> list[tuple[str, str,
     out_4k_hevc = "out_4k10.mkv"
     out_aom = "out_aom.mkv"
     out_rav1e = "out_rav1e.mkv"
+    out_jxl = "frame.jxl"
+    out_ffv1 = "out_ffv1.mkv"
 
     steps: list[tuple[str, str, list[str]]] = [
         (
@@ -246,6 +248,46 @@ def build_training_steps(work_dir: Path, has_vmaf: bool) -> list[tuple[str, str,
                 "-af", "aresample=44100:resampler=soxr",
                 "-c:v", "libx264", "-preset", "fast", "-crf", "23",
                 "-c:a", "aac", out_filt,
+            ],
+        ),
+        (
+            "JPEG XL encode with libswscale RGB conversion",
+            "ffmpeg.exe",
+            [
+                "-y", "-hide_banner", "-loglevel", "error",
+                "-i", src_y4m, "-vf", "scale=640:360:flags=bicubic,format=rgb24",
+                "-frames:v", "1", "-c:v", "libjxl", "-effort", "3",
+                "-f", "image2", "-update", "1", out_jxl,
+            ],
+        ),
+        (
+            "JPEG XL decode and software YUV conversion",
+            "ffmpeg.exe",
+            [
+                "-hide_banner", "-loglevel", "error",
+                "-c:v", "libjxl", "-i", out_jxl, "-vf", "format=yuv420p",
+                "-f", "null", "-",
+            ],
+        ),
+        (
+            "CPU scaling, denoise, sharpening and libass rendering with native FFV1 encode",
+            "ffmpeg.exe",
+            [
+                "-y", "-hide_banner", "-loglevel", "error",
+                "-i", src_y4m, "-frames:v", "24",
+                "-vf", "scale=1280:720:flags=lanczos,gblur=sigma=1.2,unsharp=5:5:0.8,"
+                       f"eq=contrast=1.1,ass={ass_file}",
+                "-an", "-c:v", "ffv1", "-level", "3", out_ffv1,
+            ],
+        ),
+        (
+            "native FFV1 decode and libswresample rate conversion",
+            "ffmpeg.exe",
+            [
+                "-hide_banner", "-loglevel", "error",
+                "-c:v", "ffv1", "-i", out_ffv1, "-i", src_wav,
+                "-map", "0:v", "-map", "1:a", "-af", "aresample=44100:resampler=swr",
+                "-f", "null", "-",
             ],
         ),
         (
@@ -379,8 +421,6 @@ def main(argv: list[str] | None = None) -> int:
         shutil.rmtree(args.raw_dir)
     args.raw_dir.mkdir(parents=True, exist_ok=True)
 
-    wine_profile_pattern = posix_to_wine_path(args.raw_dir) + "\\pgo-%p-%m.profraw"
-
     with tempfile.TemporaryDirectory(prefix="pgo_train_") as tmp:
         work_dir = Path(tmp)
         wineprefix = work_dir / "wineprefix"
@@ -394,28 +434,32 @@ def main(argv: list[str] | None = None) -> int:
         env["DISPLAY"] = ""
         env["SDL_VIDEODRIVER"] = "dummy"
         env["SDL_AUDIODRIVER"] = "dummy"
-        env["LLVM_PROFILE_FILE"] = wine_profile_pattern
         env["WINEPATH"] = posix_to_wine_path(args.bin_dir)
 
         steps = build_training_steps(work_dir, has_vmaf=not args.no_vmaf)
         passed = 0
-        passed_labels: list[str] = []
         try:
             with SharedXvfb() as disp:
                 if disp:
                     env["DISPLAY"] = disp
-                for label, exe_name, exe_args in steps:
+                for index, (label, exe_name, exe_args) in enumerate(steps, 1):
                     exe_path = args.bin_dir / exe_name
                     if not exe_path.is_file():
                         print(f"  [PGO-SKIP] {label} ({exe_name} missing)")
                         continue
+                    # Wine can reuse the same PID. Keep each workload distinct
+                    # so a missing profile cannot hide behind an earlier one.
+                    prefix = f"step-{index:02d}-"
+                    env["LLVM_PROFILE_FILE"] = posix_to_wine_path(args.raw_dir / f"{prefix}%p-%m.profraw")
                     t0 = time.monotonic()
                     rc, out = run_wine(wine_bin, exe_path, exe_args, env=env, cwd=work_dir, timeout=step_timeout)
                     dt = time.monotonic() - t0
-                    if rc == 0:
+                    if rc == 0 and any(p.is_file() and p.stat().st_size
+                                       for p in args.raw_dir.glob(f"{prefix}*.profraw")):
                         passed += 1
-                        passed_labels.append(label)
                         print(f"  [PGO-OK]   {label} ({dt:.1f}s)")
+                    elif rc == 0:
+                        print(f"  [PGO-WARN] {label} produced no profile")
                     else:
                         tail = " | ".join(out.strip().splitlines()[-3:])
                         print(f"  [PGO-WARN] {label} rc={rc} ({dt:.1f}s): {tail}")
@@ -433,14 +477,9 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception:
                     pass
 
-        # Enforce strict PGO profile acceptance gate: >=75% pass rate + core x265/decode/mpv workloads
-        min_required = math.ceil(len(steps) * 0.75)
-        required_substrings = ("x265 10-bit", "decode benchmark", "mpv headless playback")
-        missing_core = [sub for sub in required_substrings if not any(sub in lbl for lbl in passed_labels)]
-        if passed < min_required or missing_core:
+        if passed != len(steps):
             print(
-                f"ERROR: PGO acceptance gate failed ({passed}/{len(steps)} passed, need >= {min_required}; "
-                f"missing core={missing_core}). Refusing partial profile.",
+                f"ERROR: PGO acceptance gate failed ({passed}/{len(steps)} passed). Refusing partial profile.",
                 file=sys.stderr,
             )
             return 1

@@ -36,6 +36,7 @@ def restore(dest, lock, repo):
                                   clang_version=lock["clang_version"], toolchain_digest=lock["image_digest"])
         print("[pgo]", decision["reason"])
         if decision["should_pgo"]:
+            print("[pgo] Skipping incompatible or expired profiles. Training requires an explicit request.")
             return
         gh("release", "download", TAG, "--dir", tmp, "--pattern", "pgo-clang-*.profdata",
            "--pattern", "SHA256SUMS-pgo.txt")

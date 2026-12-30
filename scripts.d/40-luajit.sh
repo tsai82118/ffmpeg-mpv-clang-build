@@ -14,7 +14,9 @@ PY_PC
 
 # build-engine.sh exports TARGET_ARCH as the MinGW triplet, whereas LuaJIT's
 # src/Makefile treats TARGET_ARCH as extra compiler flags and appends via +=.
-env -u TARGET_ARCH LTO=0 make -j "$JOBS" \
+lua_lto=0
+if [[ "$PROFILE" == full ]]; then lua_lto=1; fi
+env -u TARGET_ARCH LTO="$lua_lto" make -j "$JOBS" \
     TARGET_SYS=Windows \
     PREFIX="$PREFIX" \
     HOST_CC="${HOST_CC} -m64" \
@@ -28,7 +30,7 @@ env -u TARGET_ARCH LTO=0 make -j "$JOBS" \
     INSTALL_DEP=src/luajit.exe \
     amalg
 
-env -u TARGET_ARCH LTO=0 make \
+env -u TARGET_ARCH LTO="$lua_lto" make \
     TARGET_SYS=Windows \
     PREFIX="$PREFIX" \
     HOST_CC="${HOST_CC} -m64" \

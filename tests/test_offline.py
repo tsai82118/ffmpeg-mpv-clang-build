@@ -150,10 +150,12 @@ class RepoPolicyTests(unittest.TestCase):
                     continue
                 self.assertEqual(res.returncode, 0, f"bash -n failed for {sh_path.name}: {res.stderr or res.stdout}")
 
-    def test_selective_lto_trials(self):
+    def test_offline_benchmark_accepts_current_and_historical_reports(self):
         import bench_codecs as bench
-        import lto_trial
 
+        self.assertEqual(bench.lto_mode({"LtoMode": "thin"}), "thin")
+        self.assertEqual(bench.lto_mode({"FullLtoTier": "off"}), "thin")
+        self.assertEqual(bench.lto_mode({"FullLtoTier": "2"}), "tier-2")
         self.assertEqual(bench.parse_run("frame=2\nframe=9\nprogress=end\n", "bench: rtime=0.085s", 9), 0.085)
         for out, err in (("frame=8\nprogress=end", "rtime=1s"), ("frame=9", "rtime=1s"),
                          ("frame=9\nprogress=end", "rtime=0s"), ("frame=9\nprogress=end", "")):
@@ -163,7 +165,7 @@ class RepoPolicyTests(unittest.TestCase):
             bench.compare(("ref", "candidate"), None, "test", [], 10, 2)
             self.assertEqual([call.args[0] for call in run.call_args_list], ["ref", "candidate", "candidate", "ref"])
         with tempfile.TemporaryDirectory() as tmp:
-            src, ref = Path(tmp) / "full.zip", Path(tmp) / "ref.zip"
+            src = Path(tmp) / "full.zip"
             digest = hashlib.sha256(b"exe").hexdigest()
             report = dict(RuntimeVerified=True, Profile="full", Package="ffmpeg", License="gpl",
                           SHA256={"ffmpeg.exe": digest})
@@ -172,24 +174,19 @@ class RepoPolicyTests(unittest.TestCase):
                 archive.writestr("revisions.json", "{}")
                 for name in ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe", "LICENSE.txt", "LICENSES/package/COPYING"):
                     archive.writestr(name, b"exe")
-            lto_trial.reference(src, ref)
-            with zipfile.ZipFile(ref) as archive:
-                self.assertEqual(set(archive.namelist()), {"ffmpeg.exe", "build-report.json", "revisions.json",
-                                                           "LICENSE.txt", "LICENSES/package/COPYING", "SHA256SUMS.txt"})
-                self.assertEqual(archive.read("SHA256SUMS.txt"), f"{digest}  ffmpeg.exe\n".encode())
-            self.assertEqual(bench.extract(ref, Path(tmp) / "check")[1], report)
-        wf = (REPO_ROOT / ".github/workflows/lto-bench.yml").read_text()
-        for text in ("branches: [ci/m2-m3]", "[bench-lto]", "tier: ['0', '1', '2', '3']",
-                     "arch: [x86-64-v3, x86-64]", "bench_codecs.py", "--network none", "always()"):
-            self.assertIn(text, wf)
-        self.assertNotIn("actions/cache", wf)
-        self.assertNotIn("contents: write", wf)
-        self.assertEqual(wf.count("actions/upload-artifact@"), wf.count("retention-days: 1"))
+            self.assertEqual(bench.extract(src, Path(tmp) / "check")[1], report)
+            bad = Path(tmp) / "bad.zip"
+            with zipfile.ZipFile(bad, "w") as archive:
+                archive.writestr("build-report.json", json.dumps(report))
+                archive.writestr("revisions.json", "{}")
+                archive.writestr("ffmpeg.exe", b"changed")
+            with self.assertRaisesRegex(ValueError, "verification report"):
+                bench.extract(bad, Path(tmp) / "reject")
 
     def test_workflows_yaml_and_structure(self) -> None:
         wf_files = sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
         tmpl_files = sorted((REPO_ROOT / ".github" / "ISSUE_TEMPLATE").glob("*.yml"))
-        self.assertEqual({p.name for p in wf_files}, {"build.yml", "check-updates.yml", "lto-bench.yml",
+        self.assertEqual({p.name for p in wf_files}, {"build.yml", "check-updates.yml",
                                                       "m1-build.yml", "toolchain.yml", "toolchain-watch.yml"})
 
         try:
@@ -790,7 +787,7 @@ class ComplianceAndResourceTests(unittest.TestCase):
         lock = json.loads(lock_file.read_bytes())
         rev = dict(profile="full", license="gpl", verification_complete=True,
                    clang_version=lock["clang_version"], toolchain_digest=lock["image_digest"],
-                   upstream_commits={n: "a" * 40 for n in pr.REQUIRED_HOT_TARGETS})
+                   upstream_commits={n: "a" * 40 for n in pr.REQUIRED_UPSTREAM_KEYS})
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             for arch in pr.VALID_ARCHES:
@@ -808,24 +805,34 @@ class ComplianceAndResourceTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         pr.describe_profile(root, arch, lock_file)
 
-    def test_selective_lto_and_instrumentation(self):
+    def test_thinlto_and_instrumentation(self):
+        import target_policy as policy
         engine = (SCRIPTS_DIR / "build-engine.sh").read_text()
         ld = engine.split("<<LD_EOF")[1].split("LD_EOF")[0]
-        self.assertIn("-Xlink=-opt:lldltopartitions=1", ld)
         probe, product = ld.split("else", 1)
-        for token in ("[23]", "-lfreetype", "libfreetype.a", "probe_cgo=1", "--lto-O0 --lto-CGO"):
-            self.assertIn(token, probe)
+        self.assertIn("--lto-O0 --lto-CGO0", probe)
         self.assertIn("--lto-O3 --lto-CGO3", product)
-        self.assertNotIn("probe_cgo", product)
         self.assertIn("terminal_build.py", ld)
-        self.assertIn('!= *" -fno-lto "*', engine)
-        self.assertEqual(engine.count("lldltopartitions="), 1)
-        for flag in ("--full-lto-tier", "--full-lto-c-pkgs", "--full-lto-rust-pkgs", "-flto=full",
+        for path in ("scripts/build-engine.sh", "scripts/cross-build.sh", "scripts/build-options.sh",
+                     "scripts/ci-full.sh", "scripts/detect_vm_resources.py", ".github/workflows/build.yml"):
+            self.assertNotRegex((REPO_ROOT / path).read_text(), r"(?i)full[-_]lto|-flto=full|lldltopartitions")
+        for flag in ("-flto=thin", "--thinlto-import-flags", "--pgo-packages",
                      "-fno-profile-generate", "win32-console-wrapper.c", "--require-avx2", "verify-manifest"):
             self.assertIn(flag, engine)
         self.assertLess(engine.index("pgo_train.host_supports_avx2()"), engine.index("stage_options "))
-        self.assertIn("x265|vmaf|libplacebo|ffmpeg|mpv", (SCRIPTS_DIR / "build-options.sh").read_text())
-        self.assertIn("CARGO_PROFILE_RELEASE_LTO=off", (SCRIPTS_DIR / "cross-build.sh").read_text())
+        self.assertIn('target_policy.py" --pgo-stages "$WORK_DIR/stages.tsv"', engine)
+        self.assertIn('target_policy.py" --import-flags', engine)
+        self.assertIn('",$PGO_PACKAGES," == *",$name,"*', (SCRIPTS_DIR / "build-options.sh").read_text())
+        self.assertIn('ffmpeg|mpv) LTO_OPT=', product)
+        self.assertNotIn("$THIN_IMPORT_FLAGS", probe)
+        self.assertIn("$THIN_IMPORT_FLAGS", product)
+        self.assertEqual(policy.THINLTO_IMPORT_FLAGS, (
+            "--mllvm=-import-instr-limit=40", "--mllvm=-import-hot-multiplier=50",
+            "--mllvm=-import-cold-multiplier=0.0",
+        ))
+        cargo = (SCRIPTS_DIR / "cross-build.sh").read_text()
+        self.assertIn("CARGO_PROFILE_RELEASE_LTO=off", cargo)
+        self.assertIn("-C linker-plugin-lto", cargo)
 
     def test_detect_vm_resources_tiers(self) -> None:
         vm = load_module(SCRIPTS_DIR / "detect_vm_resources.py", "detect_vm_resources")
@@ -833,10 +840,12 @@ class ComplianceAndResourceTests(unittest.TestCase):
         self.assertEqual(p_tight["AUTO_VM_TIER"], "TIGHT_FREE")
         p_ci = vm.compute_profile(4, 15.6, 14.0, 6.0, 60.0)
         self.assertEqual(p_ci["AUTO_VM_TIER"], "CI_STANDARD_16G")
-        self.assertEqual(p_ci["AUTO_FULL_LTO_TIER"], "0")
         p_high = vm.compute_profile(8, 64.0, 60.0, 4.0, 120.0)
         self.assertEqual(p_high["AUTO_VM_TIER"], "HIGH_RAM")
-        self.assertEqual(p_high["AUTO_FULL_LTO_TIER"], "2")
+        for plan in (p_tight, p_ci, p_high):
+            self.assertNotIn("AUTO_FULL_LTO_TIER", plan)
+            self.assertGreaterEqual(plan["AUTO_THINLTO_JOBS"], 1)
+            self.assertEqual(plan["AUTO_RUST_LTO"], "thin")
 
 
 class BuildDiagnosticsTests(unittest.TestCase):
@@ -1374,7 +1383,8 @@ class M1BuildEngineTests(unittest.TestCase):
             stage_script.unlink(missing_ok=True)
 
         luajit_sh = (REPO_ROOT / "scripts.d" / "40-luajit.sh").read_text(encoding="utf-8")
-        self.assertEqual(luajit_sh.count("env -u TARGET_ARCH LTO=0 make"), 2)
+        self.assertIn('if [[ "$PROFILE" == full ]]; then lua_lto=1; fi', luajit_sh)
+        self.assertEqual(luajit_sh.count('env -u TARGET_ARCH LTO="$lua_lto" make'), 2)
         self.assertNotIn('TARGET_ARCH=""', luajit_sh)
 
     def test_mpv_com_cfg_patcher_in_90_mpv(self) -> None:
@@ -1742,7 +1752,9 @@ class DistributionTests(unittest.TestCase):
                     report = dict(Package=product, Profile="full", License="gpl", RuntimeVerified=True,
                                   GccArch=f"clang-{arch}", FFmpegCommit=rev["ffmpeg_commit"],
                                   ManifestSha256=rev["manifest_sha256"], ToolchainDigest=rev["toolchain_digest"],
-                                  OptimizationProfile="default", HasWave3Parity=True, HasLibvmaf=True,
+                                  LtoMode="thin", ThinLtoImportFlags=list(full.THINLTO_IMPORT_FLAGS),
+                                  OptimizationProfile="pgo", PgoPackages=list(full.PGO_PACKAGES),
+                                  HasWave3Parity=True, HasLibvmaf=True,
                                   X264BitDepthMultilib=True, CuratedShaders={"GlslCount": 25},
                                   SHA256={key: sha256_bytes(key.encode()) for key in files})
                     with zipfile.ZipFile(path, "w") as archive:
@@ -1762,6 +1774,11 @@ class DistributionTests(unittest.TestCase):
             with mock.patch("builtins.print"):
                 release.prepare(root, pin, builder, stamp, dest)
             self.assertEqual(len(list(dest.iterdir())), 12)
+            self.assertEqual(summary["optimization"], "pgo")
+            (folder / "summary.json").write_text(json.dumps({**summary, "optimization": "default"}))
+            with mock.patch("builtins.print"), self.assertRaisesRegex(ValueError, "cross-arch PGO mismatch"):
+                full.compare(root, pin, builder, stamp, False)
+            (folder / "summary.json").write_text(json.dumps(summary))
             for product in full.PRODUCTS:
                 names = release.product_names(product, pin[product + "_ref"] + "-" + stamp)
                 sums = (dest / names[-1]).read_text().splitlines()
@@ -1778,7 +1795,7 @@ class DistributionTests(unittest.TestCase):
         repo = "example/build"
         builder = "b" * 64
         digest = pgo.sha256_file(REPO_ROOT / "packages/manifest.json")
-        commits = {key: "c" * 40 for key in pgo.REQUIRED_HOT_TARGETS}
+        commits = {key: "c" * 40 for key in pgo.REQUIRED_UPSTREAM_KEYS}
         pin = dict(channel="stable", license="gpl", profile="full", manifest_sha256=digest,
                    packages={k: {"commit": v} for k, v in commits.items()})
         rev = dict(channel="stable", license="gpl", profile="full", manifest_sha256=digest,
@@ -1799,6 +1816,20 @@ class DistributionTests(unittest.TestCase):
             with mock.patch("builtins.print"):
                 ci_pgo.assemble(root, root / "dist", lock, repo, builder, "stable")
             self.assertEqual(ci_pgo.verify(root / "dist", lock, repo)["status"], "verified")
+            metadata = root / "dist/pgo-metadata.json"
+            original = json.loads(metadata.read_bytes())
+            params = dict(mode="auto", prev_metadata=metadata, now_utc=original["built_utc"],
+                          clang_version=lock["clang_version"], toolchain_digest=lock["image_digest"])
+            self.assertFalse(pgo.decide_pgo(**params)["should_pgo"])
+            self.assertEqual(set(original["archives"]), {f"pgo-clang-{a}.profdata" for a in pgo.VALID_ARCHES})
+            for change in (dict(hot_targets=["x265", "vmaf", "libplacebo", "ffmpeg", "mpv"]),
+                           dict(hot_targets=list(pgo.REQUIRED_UPSTREAM_KEYS)),
+                           dict(upstream_commits={k: v for k, v in commits.items() if k != "libjxl"})):
+                metadata.write_text(json.dumps({**original, **change}))
+                self.assertTrue(pgo.decide_pgo(**params)["should_pgo"])
+                with self.assertRaises(ValueError):
+                    ci_pgo.verify(root / "dist", lock, repo)
+            metadata.write_text(json.dumps(original))
             (root / "dist/pgo-clang-x86-64.profdata").write_bytes(b"corrupt")
             with self.assertRaises(ValueError):
                 ci_pgo.verify(root / "dist", lock, repo)
@@ -1811,13 +1842,40 @@ class DistributionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "training profile"):
                 ci_pgo.assemble(root, root / "dist", lock, repo, builder, "stable")
 
+    def test_pgo_targets_match_full_manifest(self):
+        import pgo_release as pgo
+        import target_policy as policy
+        packages = {"svt-av1", "aom", "vpx", "x265", "x264", "libjxl", "opus", "libass",
+                    "libzimg", "libsoxr", "vmaf", "libplacebo", "ffmpeg", "mpv"}
+        libraries = {"libavcodec", "libavfilter", "libswscale", "libswresample"}
+        manifest = json.loads((REPO_ROOT / "packages/manifest.json").read_bytes())
+        self.assertTrue(packages.issubset(manifest["profiles"]["full"]))
+        self.assertCountEqual(pgo.REQUIRED_UPSTREAM_KEYS, packages)
+        self.assertCountEqual(pgo.REQUIRED_HOT_TARGETS, packages | libraries)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "stages.tsv"
+            rows = [f"{name}\tstage\tref\n" for name in manifest["profiles"]["full"]]
+            path.write_text("".join(rows))
+            self.assertCountEqual(policy.pgo_stages(path).split(","), packages)
+            path.write_text("".join(row for row in rows if not row.startswith("x264\t")))
+            with self.assertRaisesRegex(ValueError, "x264"):
+                policy.pgo_stages(path)
+
     def test_training_codec_inputs_and_publication_boundaries(self):
         import pgo_train
         with tempfile.TemporaryDirectory() as td:
             steps = pgo_train.build_training_steps(Path(td), has_vmaf=True)
         args = next(argv for label, _, argv in steps if "decode benchmark" in label)
         self.assertEqual(args.count("-i"), 4)
-        self.assertTrue(any("libvpx-vp9" in argv for _, _, argv in steps))
+        self.assertEqual(len(steps), 18)
+        for codec in ("libx264", "libx265", "libsvtav1", "libvpx-vp9", "libaom-av1", "librav1e", "libopus"):
+            self.assertTrue(any(codec in argv for _, _, argv in steps), codec)
+        for codec in ("libjxl", "ffv1"):
+            self.assertTrue(any(argv.index(codec) < argv.index("-i") for _, _, argv in steps if codec in argv))
+            self.assertTrue(any(argv.index(codec) > argv.index("-i") for _, _, argv in steps if codec in argv))
+        for expr in ("zscale=", "scale=640:", "ass=subs.ass", "gblur=", "unsharp=", "hqdn3d=",
+                     "resampler=soxr", "resampler=swr", "libvmaf="):
+            self.assertTrue(any(expr in arg for _, _, argv in steps for arg in argv), expr)
         self.assertFalse(any("://" in arg for _, _, argv in steps for arg in argv))
         for filename in ("verify_build.py", "Verify-WindowsBuild.ps1"):
             script = (SCRIPTS_DIR / filename).read_text(encoding="utf-8-sig")
@@ -1830,6 +1888,31 @@ class DistributionTests(unittest.TestCase):
         self.assertIn("ci-dist.sh publish", wf)
         self.assertEqual(wf.count("actions/upload-artifact@"), wf.count("retention-days: 1"))
         self.assertNotIn("--clobber", (SCRIPTS_DIR / "publish_release.py").read_text())
+
+    def test_partial_workload_counters_cannot_be_merged(self):
+        import pgo_train
+        # Dry run only. A successful process can still fail to write counters.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for name in ("ffmpeg.exe", "ffprobe.exe", "mpv.exe", "llvm-profdata"):
+                (root / name).touch()
+            patterns = []
+
+            def no_counters(*args, env, **kwargs):
+                patterns.append(env["LLVM_PROFILE_FILE"])
+                return 0, ""
+
+            with mock.patch.object(pgo_train, "SharedXvfb"), \
+                    mock.patch.object(pgo_train.shutil, "which", side_effect=lambda n: "wine" if n == "wine64" else None), \
+                    mock.patch.object(pgo_train, "run_wine", side_effect=no_counters), \
+                    mock.patch.object(pgo_train.subprocess, "run") as process, mock.patch("builtins.print") as log:
+                status = pgo_train.main(["--bin-dir", td, "--raw-dir", str(root / "raw"),
+                                         "--llvm-profdata", str(root / "llvm-profdata"),
+                                         "--out-profdata", str(root / "output.profdata")])
+            self.assertEqual(status, 1)
+            self.assertEqual(len(set(patterns)), 18)
+            self.assertIn("Refusing partial profile", log.call_args.args[0])
+            process.assert_not_called()
 
     def test_failed_release_never_prunes(self):
         import publish_release as release

@@ -97,6 +97,14 @@ def benchmark(binaries, cwd, frames, pairs, loops):
         compare(binaries, cwd, codec + "-decode", read, frames * loops, pairs)
 
 
+def lto_mode(report):
+    """Read current reports and archived runs from the selective LTO experiment."""
+    if "LtoMode" in report:
+        return report["LtoMode"]
+    tier = report["FullLtoTier"]
+    return "thin" if tier == "off" else f"tier-{tier}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
@@ -111,12 +119,12 @@ def main():
         cwd = Path(tmp)
         a, ref, pin = extract(args.reference, cwd / "a")
         b, test, other = extract(args.candidate, cwd / "b")
-        if (ref["FullLtoTier"], ref["OptimizationProfile"]) != ("off", "default"):
+        if (lto_mode(ref), ref["OptimizationProfile"]) != ("thin", "default"):
             raise ValueError("Expected plain ThinLTO reference")
         if ref["GccArch"] != test["GccArch"] or any(pin[k] != other[k] for k in (
                 "upstream_commits", "repo_sha", "manifest_sha256", "channel", "toolchain_digest")):
             raise ValueError("Reference and candidate inputs differ")
-        print("[lto-input]", test["GccArch"], test["FullLtoTier"], test["OptimizationProfile"],
+        print("[lto-input]", test["GccArch"], lto_mode(test), test["OptimizationProfile"],
               ref["SHA256"]["ffmpeg.exe"], test["SHA256"]["ffmpeg.exe"], flush=True)
         if os.name != "nt":
             (cwd / "wine").mkdir()

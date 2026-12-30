@@ -86,7 +86,6 @@ def compile_limit(argv: list[str], cgroup: Path | None = None) -> tuple[int, str
     if (
         os.environ.get("CI_BUILD_PHASE") != "main"
         or os.environ.get("CI_PGO_CLANG_FLAGS")
-        or os.environ.get("FULL_LTO_PROMOTE") == "1"
         or os.environ.get("CONF") == "1"
         or os.environ.get("LTO") == "0"
         or not os.environ.get("CI_LLD_LOCK_FILE")

@@ -1,6 +1,8 @@
 # M3 研究紀錄 · Windows 完整產品的 Selective Full LTO 與 PGO
 
-**GitHub Free 日常建置建議維持 ThinLTO（`full_lto_tier=off`），不要求每次訓練 PGO。** 若已有相容的設定檔且目標是縮小下載量，可選 Tier 2 + PGO。若主要工作是 Windows 上的 H.264 解碼，值得先試 Tier 0 + PGO。以上是這批資料支持的選擇，正式排程、PGO 自動回用和發佈設定維持原狀。
+> **歷史實測**　下列數據來自原本五個 PGO 目標與當時的 LLVM 匯入設定。分級比較工作流已退役。兩個架構的[現行設定](../README.md#m3-雙架構建置設定)統一採用 ThinLTO、擴充的 PGO 目標和調整後的匯入門檻，實際表現仍待重訓與量測。
+
+**當時的 GitHub Free 日常建置建議維持 ThinLTO（`full_lto_tier=off`），不要求每次訓練 PGO。** 若已有相容的設定檔且目標是縮小下載量，可選 Tier 2 + PGO。若主要工作是 Windows 上的 H.264 解碼，值得先試 Tier 0 + PGO。以上是這批資料支持的選擇，正式排程、PGO 自動回用和發佈設定維持原狀。
 
 [2026-12-29 UTC 實測 #2](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52607235384) · [建置提交 6f86e1b](https://github.com/tsai82118/ffmpeg-mpv-clang-build/commit/6f86e1be0db5bd21039670e088b32594ae9093cc2d511292a186b907483307b0) · stable · GPL full · x86-64-v3 與 x86-64 · 20/20 工作成功 · 未發佈
 
@@ -206,9 +208,9 @@
 
 ## 重現條件與驗證紀錄
 
-- [實測流程](../.github/workflows/lto-bench.yml) 只接受 `ci/m2-m3` 的明確 `[bench-lto]` 推送。沒有發佈工作。單次解析 stable 的 FFmpeg n9.1、mpv v0.42.0 及所有相依項，使用 [鎖定映像](../toolchain.lock.json) 和同一份 [manifest](../packages/manifest.json)。原始記錄在每列工作連結中的 `[lto-wall]`、`[toolchain-phases]`、`[lto-size]`、`[lto-plan]`、`[lto-check]` 和 `[lto-bench]`。
-- [計時與封裝檢查](../scripts/lto_trial.py) 自映像下載完成後開始，涵蓋來源下載、完整相依套件、編譯、連結、Wine、壓縮及 ZIP 複驗，止於 `ci-full.sh` 成功退出。排除排隊、拉映像、主機額外的成品稽核與後續效能測試。每個工作獨立，不還原或儲存 Actions 編譯快取。所有工作皆為 4 個邏輯 CPU，起始 `jobs=2`、`lto_jobs=2`，保留現有動態連結保護。
-- [套件選擇](../scripts/detect_vm_resources.py) 與 [實際映射](../scripts/build-options.sh) 依 GPL 清單生效。Tier 0 有 7 個 C/C++ 套件。Tier 1 擴為 15 個並加入 rav1e。Tier 2 有 30 個及 rav1e、librsvg。Tier 3 再將 FFmpeg 本體納入。抽查本機 LLVM 物件確認 x264 從 Tier 1 開始、SVT-AV1 和 libvpx 從 Tier 2 開始、libavcodec 與 libavformat 在 Tier 3 使用 Full LTO。
-- [編解碼測量程式](../scripts/bench_codecs.py) 可在 Windows 執行 `python.exe scripts/bench_codecs.py <ThinLTO-FFmpeg.zip> <候選-FFmpeg.zip>`。請使用同架構、同建置提交、來源及工具鏈的完整 GPL ZIP，參考版需為未加 PGO 的 ThinLTO。計時前核對兩版的來源和二進位檔雜湊。
+- [實測流程](https://github.com/tsai82118/ffmpeg-mpv-clang-build/blob/6f86e1be0db5bd21039670e088b32594ae9093cc2d511292a186b907483307b0/.github/workflows/lto-bench.yml) 只接受 `ci/m2-m3` 的明確 `[bench-lto]` 推送。沒有發佈工作。單次解析 stable 的 FFmpeg n9.1、mpv v0.42.0 及所有相依項，使用 [鎖定映像](https://github.com/tsai82118/ffmpeg-mpv-clang-build/blob/6f86e1be0db5bd21039670e088b32594ae9093cc2d511292a186b907483307b0/toolchain.lock.json) 和同一份 [manifest](https://github.com/tsai82118/ffmpeg-mpv-clang-build/blob/6f86e1be0db5bd21039670e088b32594ae9093cc2d511292a186b907483307b0/packages/manifest.json)。原始記錄在每列工作連結中的 `[lto-wall]`、`[toolchain-phases]`、`[lto-size]`、`[lto-plan]`、`[lto-check]` 和 `[lto-bench]`。
+- [計時與封裝檢查](https://github.com/tsai82118/ffmpeg-mpv-clang-build/blob/6f86e1be0db5bd21039670e088b32594ae9093cc2d511292a186b907483307b0/scripts/lto_trial.py) 自映像下載完成後開始，涵蓋來源下載、完整相依套件、編譯、連結、Wine、壓縮及 ZIP 複驗，止於 `ci-full.sh` 成功退出。排除排隊、拉映像、主機額外的成品稽核與後續效能測試。每個工作獨立，不還原或儲存 Actions 編譯快取。所有工作皆為 4 個邏輯 CPU，起始 `jobs=2`、`lto_jobs=2`，保留現有動態連結保護。
+- [套件選擇](https://github.com/tsai82118/ffmpeg-mpv-clang-build/blob/6f86e1be0db5bd21039670e088b32594ae9093cc2d511292a186b907483307b0/scripts/detect_vm_resources.py) 與 [實際映射](https://github.com/tsai82118/ffmpeg-mpv-clang-build/blob/6f86e1be0db5bd21039670e088b32594ae9093cc2d511292a186b907483307b0/scripts/build-options.sh) 依 GPL 清單生效。Tier 0 有 7 個 C/C++ 套件。Tier 1 擴為 15 個並加入 rav1e。Tier 2 有 30 個及 rav1e、librsvg。Tier 3 再將 FFmpeg 本體納入。抽查本機 LLVM 物件確認 x264 從 Tier 1 開始、SVT-AV1 和 libvpx 從 Tier 2 開始、libavcodec 與 libavformat 在 Tier 3 使用 Full LTO。
+- [編解碼測量程式](https://github.com/tsai82118/ffmpeg-mpv-clang-build/blob/6f86e1be0db5bd21039670e088b32594ae9093cc2d511292a186b907483307b0/scripts/bench_codecs.py) 可在 Windows 執行 `python.exe scripts/bench_codecs.py <ThinLTO-FFmpeg.zip> <候選-FFmpeg.zip>`。請使用同架構、同建置提交、來源及工具鏈的完整 GPL ZIP，參考版需為未加 PGO 的 ThinLTO。計時前核對兩版的來源和二進位檔雜湊。
 - 這是公開儲存庫，標準 Linux runner 的規格為 4 vCPU 和 16 GB，公開專案使用標準 runner 免費。[GitHub runner 規格](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) GitHub Free 的 artifact 額度為 500 MB，快取額度為 10 GB。[Actions 限制](https://docs.github.com/en/actions/reference/limits) 此次共六個交接檔合計 135,519,451 bytes，當時全庫合計 455,321,149 bytes。只交接來源、參考程式與授權、訓練資料，保留上限一天。[清理工作](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52607235384/job/162892597593) 成功，該次執行剩 0 個 artifact。效能資料只印在主控台。
 - 排除的失敗包括先前 GMP 下載中斷、[第一輪 CI](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52553569400) 與本機兩次 AMF checkout 逾時，以及本機 Tier 3 的 FreeType 探測崩潰。GNU 備援來源保留相同 SHA-256。AMF 改用保留授權的標頭稀疏簽出。重現 `FT_Init_FreeType` 時，僅將 LTO 最佳化從 O0 改到 O1 仍會崩潰，將連結器的程式碼產生改為 CGO1 則成功。修正只作用於 Tier 2 和 3 的 FreeType 設定探測，產品仍為 O3、CGO3。

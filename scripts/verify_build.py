@@ -741,10 +741,9 @@ def main() -> int:
     parser.add_argument("--ffmpeg-commit", default="", help="Resolved FFmpeg commit recorded in report")
     parser.add_argument("--manifest-sha256", default="", help="Clean-room packages/manifest.json SHA-256")
     parser.add_argument("--toolchain-digest", default="", help="Immutable toolchain container digest")
-    parser.add_argument("--full-lto-tier", default="off", choices=["off", "0", "1", "2", "3"])
-    parser.add_argument("--full-lto-c-pkgs", default="")
-    parser.add_argument("--full-lto-rust-pkgs", default="")
-    parser.add_argument("--opt-profile", default="")
+    parser.add_argument("--opt-profile", choices=("default", "pgo", "train"), default="")
+    parser.add_argument("--thinlto-import-flags", default="")
+    parser.add_argument("--pgo-packages", default="")
     args = parser.parse_args()
 
     raw_target = args.target or args.stage_dir
@@ -984,10 +983,10 @@ def main() -> int:
                 "FFmpegCommit": args.ffmpeg_commit,
                 "ManifestSha256": args.manifest_sha256,
                 "ToolchainDigest": args.toolchain_digest,
-                "FullLtoTier": args.full_lto_tier,
-                "FullLtoCPackages": [item for item in args.full_lto_c_pkgs.split(",") if item],
-                "FullLtoRustPackages": [item for item in args.full_lto_rust_pkgs.split(",") if item],
+                "LtoMode": "thin" if args.opt_profile else None,
                 "OptimizationProfile": args.opt_profile,
+                "ThinLtoImportFlags": args.thinlto_import_flags.split(),
+                "PgoPackages": [item for item in args.pgo_packages.split(",") if item],
                 "HasLibvmaf": (not args.allow_no_vmaf) if (args.package in ("combined", "ffmpeg") and args.profile == "full") else None,
                 "HasWave3Parity": bool(args.expect_wave3) if (args.package in ("combined", "ffmpeg") and args.profile == "full") else None,
                 "X264BitDepthMultilib": x264_multilib_ok,

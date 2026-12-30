@@ -28,7 +28,6 @@ OUT_DIR="/out"
 STAMP="$(date -u +%Y%m%d-%H%M)"
 JOBS=""
 LTO_JOBS=""
-FULL_LTO_TIER=off
 DYNAMIC_LINK=0
 PGO_TRAIN=0
 PGO_DIR=""
@@ -67,7 +66,6 @@ Options:
   --stamp <STAMP>               Archive timestamp suffix               [YYYYMMDD-HHMM]
   --jobs <N>                    Override parallel compile jobs         [auto]
   --lto-jobs <N>                Override ThinLTO backend jobs          [auto]
-  --full-lto-tier <auto|off|0|1|2|3>   Selective Full LTO       [off]
   --pgo-train                   Train GPLv3 synthetic workloads only
   --pgo-dir <dir>               Revalidate and use a dual-arch PGO release
   --toolchain-digest <digest>   Immutable GHCR image digest            [required for release]
@@ -97,7 +95,6 @@ while [[ $# -gt 0 ]]; do
         --stamp) STAMP="$2"; shift 2 ;;
         --jobs) JOBS="$2"; shift 2 ;;
         --lto-jobs) LTO_JOBS="$2"; shift 2 ;;
-        --full-lto-tier) FULL_LTO_TIER="$2"; shift 2 ;;
         --pgo-train) PGO_TRAIN=1; shift ;;
         --pgo-dir) PGO_DIR="$2"; shift 2 ;;
         --toolchain-digest) TOOLCHAIN_DIGEST="$2"; shift 2 ;;
@@ -123,10 +120,6 @@ case "$PROFILE" in
     minimal) ;;
     full) [[ "$LICENSE" == gpl ]] || { echo "The full dependency set is GPL-only" >&2; exit 2; } ;;
     *) echo "Invalid --profile: $PROFILE" >&2; exit 2 ;;
-esac
-case "$FULL_LTO_TIER" in
-    auto|off|0|1|2|3) ;;
-    *) echo "Invalid Full LTO tier" >&2; exit 2 ;;
 esac
 if [[ "$PGO_TRAIN" == 1 || -n "$PGO_DIR" ]]; then
     if [[ "$PROFILE" != full || "$LICENSE" != gpl || -z "$TOOLCHAIN_DIGEST" ||
@@ -292,8 +285,14 @@ mkdir -p "$WORK_DIR" "$OUT_DIR" "$CCACHE_DIR"
 ENGINE_PHASE_LOG="$(mktemp "$WORK_DIR/.ci-phases.XXXXXXXX")" || ENGINE_PHASE_LOG=""
 
 # Auto-detect runner resources when parallelism flags are not explicitly set.
-AUTO_SHELL="$(python3 -B "$SCRIPT_DIR/detect_vm_resources.py" --shell --work-dir "$WORK_DIR" --license "$LICENSE" --full-lto-tier "$FULL_LTO_TIER")"
+AUTO_SHELL="$(python3 -B "$SCRIPT_DIR/detect_vm_resources.py" --shell --work-dir "$WORK_DIR" --license "$LICENSE")"
 eval "$AUTO_SHELL"
+THIN_IMPORT_FLAGS=""
+if [[ "$PROFILE" == full && "$LICENSE" == gpl ]]; then
+    # MinGW LLD owns ThinLTO importing at the final static link.
+    THIN_IMPORT_FLAGS="$(python3 -B "$SCRIPT_DIR/target_policy.py" --import-flags)"
+    log "ThinLTO product links: $THIN_IMPORT_FLAGS"
+fi
 export CI_AUTO_MAKE_JOBS=0
 if [[ -z "$JOBS" ]]; then
     export CI_AUTO_MAKE_JOBS=1
@@ -408,20 +407,14 @@ SKIP_OPT=""
 LLD_GC=""
 LTO_OPT=""
 if [[ "\${CONF:-0}" == "1" ]]; then
-    # Fast instruction selection aborts on FreeType's Full LTO blend parser
-    # in the FT_Init_FreeType link probe. Keep product code generation at O3.
-    probe_cgo=0
-    if [[ "$AUTO_FULL_LTO_TIER" == [23] && ( " \$* " == *" -lfreetype "* || " \$* " == *libfreetype.a* ) ]]; then
-        probe_cgo=1
-    fi
-    SKIP_OPT="-O0 --lto-O0 --lto-CGO\$probe_cgo --no-gc-sections --no-guard-cf --build-id=none"
+    SKIP_OPT="-O0 --lto-O0 --lto-CGO0 --no-gc-sections --no-guard-cf --build-id=none"
 else
     FLAGS="\$FLAGS -O3 --lto-O3 --lto-CGO3 -s -Xlink=-release --no-guard-longjmp --guard-cf"
-    if [[ "$AUTO_FULL_LTO_PARTITIONS" == 1 ]]; then
-        FLAGS="\$FLAGS -Xlink=-opt:lldltopartitions=1"
-    fi
     if [[ "\${LTO:-1}" != "0" ]]; then
         LTO_OPT="--thinlto-jobs=${LTO_JOBS}"
+        case "\${CI_THINLTO_TARGET:-}" in
+            ffmpeg|mpv) LTO_OPT="\$LTO_OPT $THIN_IMPORT_FLAGS" ;;
+        esac
     fi
     if [[ "\${GC:-1}" != "0" ]]; then
         LLD_GC="--gc-sections --icf=safe"
@@ -479,10 +472,6 @@ if [[ "\${CONF:-0}" == 1 ]]; then
         TARGET_OPTS+=(-fprofile-generate)
     fi
 else
-    # Some configure probes read object bytes directly, notably x264 endianness.
-    if [[ "\${FULL_LTO_PROMOTE:-0}" == 1 && "\${LTO:-1}" != 0 && " \$* " != *" -fno-lto "* ]]; then
-        TARGET_OPTS+=(-flto=full)
-    fi
     if [[ -n "\${CI_PGO_CLANG_FLAGS:-}" ]]; then
         case " \$* " in
             *win32-console-wrapper.c*|*mpv.com*|*" -nodefaultlibs "*)
@@ -624,9 +613,7 @@ python3 -B "$SCRIPT_DIR/manifest_tool.py" list-stages --pinned "$PINNED_MANIFEST
     --channel "$CHANNEL" --license "$LICENSE" --ffmpeg-ref "$FFMPEG_REF" --mpv-ref "$MPV_REF" \
     > "$WORK_DIR/stages.tsv"
 source "$SCRIPT_DIR/build-options.sh"
-FULL_C="$(stage_names "$AUTO_FULL_LTO_C_PKGS")"
-FULL_RUST="$(stage_names "$AUTO_FULL_LTO_RUST_PKGS")"
-log "Full LTO tier=$AUTO_FULL_LTO_TIER partitions=$AUTO_FULL_LTO_PARTITIONS C=$FULL_C Rust=$FULL_RUST"
+PGO_PACKAGES=""
 if [[ "$PGO_TRAIN" == 1 ]]; then
     OPT_PROFILE=train
     PGO_FLAG=-fprofile-generate
@@ -640,6 +627,10 @@ elif [[ -n "$PGO_DIR" ]]; then
         --expected-toolchain-digest "$TOOLCHAIN_DIGEST"
     OPT_PROFILE=pgo
     PGO_FLAG="-fprofile-use=$PGO_DIR/pgo-clang-$GCC_ARCH.profdata"
+fi
+if [[ -n "$PGO_FLAG" ]]; then
+    PGO_PACKAGES="$(python3 -B "$SCRIPT_DIR/target_policy.py" --pgo-stages "$WORK_DIR/stages.tsv")"
+    log "PGO mode=$OPT_PROFILE stages=$PGO_PACKAGES"
 fi
 mapfile -t STAGE_LINES < "$WORK_DIR/stages.tsv"
 for line in "${STAGE_LINES[@]}"; do
@@ -720,8 +711,8 @@ python3 -B "$SCRIPT_DIR/bundle_licenses.py" \
 
 # Verify staged binaries (PE32+, GUARD_CF, zero stray DLLs, GPLv3 license, Wine64 smoke).
 VERIFY_SMOKE_ARGS=()
-VERIFY_PROFILE_ARGS=(--full-lto-tier "$AUTO_FULL_LTO_TIER" --full-lto-c-pkgs "$FULL_C"
-    --full-lto-rust-pkgs "$FULL_RUST" --opt-profile "$OPT_PROFILE")
+VERIFY_PROFILE_ARGS=(--opt-profile "$OPT_PROFILE"
+    --thinlto-import-flags="$THIN_IMPORT_FLAGS" --pgo-packages "$PGO_PACKAGES")
 if [[ "$PROFILE" == full ]]; then
     VERIFY_PROFILE_ARGS+=(--mingw-prefix "$PREFIX" --expect-wave3 --expect-curated-shaders)
     python3 -B "$SCRIPT_DIR/sync_mpv_shaders.py" --mpv-dir "$STAGE_MPV" \

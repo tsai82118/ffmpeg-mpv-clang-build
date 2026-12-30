@@ -5,7 +5,7 @@ image="$(jq -er .image_repo toolchain.lock.json)"
 digest="$(jq -er .image_digest toolchain.lock.json)"
 [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
 mkdir -p /tmp/{work,out,full-cache/{ccache,sccache,cargo}}
-args=(--full-lto-tier "${FULL_LTO_TIER:-off}")
+args=()
 if [[ "${TRAIN:-false}" == true ]]; then
     args+=(--pgo-train)
 elif [[ -f /tmp/pins/profiles/pgo-metadata.json ]]; then

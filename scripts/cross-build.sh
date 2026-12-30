@@ -56,44 +56,17 @@ cross_cargo() {
     export CC_x86_64_pc_windows_gnu="$TARGET_ARCH-clang" CXX_x86_64_pc_windows_gnu="$TARGET_ARCH-clang++"
     export AR_x86_64_pc_windows_gnu="$TARGET_ARCH-ar"
     export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C target-cpu=$GCC_ARCH -C control-flow-guard=yes"
-    # Both staticlibs carry Rust std. Cross-crate ThinLTO in just one archive
-    # creates incompatible copies of the runtime when linking the two together.
+    # Let the final LLD link optimize both Rust staticlibs together. Cargo
+    # must leave their copies of std compatible and emit ThinLTO summaries.
     export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_DEBUG=0
-    if [[ "${FULL_LTO_RUST:-0}" == 1 ]]; then
-        CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS+=" -C linker-plugin-lto"
-    fi
+    CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS+=" -C linker-plugin-lto"
     export RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0
     export PKG_CONFIG_x86_64_pc_windows_gnu="$TARGET_ARCH-pkg-config" PKG_CONFIG_ALLOW_CROSS=1
     export PKG_CONFIG_ALL_STATIC=1
     cd "$SRC_DIR"
     cargo cinstall --locked --release --jobs "$JOBS" --target "$RUST_TARGET_TRIPLE" \
         --library-type staticlib --prefix "$PREFIX" --libdir "$PREFIX/lib" "$@"
-    if [[ "${FULL_LTO_RUST:-0}" == 1 ]]; then
-        local crate
-        case "$PKG_NAME" in
-            rav1e) crate=rav1e ;;
-            librsvg) crate=rsvg_2 ;;
-            *) echo "Unsupported Rust staticlib: $PKG_NAME" >&2; exit 1 ;;
-        esac
-        promote_rust_crate "$crate"
-    fi
 }
-
-# rustc emits ThinLTO summaries with linker-plugin-lto. Re-emit just the
-# selected crate's IR as Full LTO, leaving std and shared dependencies alone.
-promote_rust_crate() (
-    local crate="$1" library="$PREFIX/lib/lib$1.a" obj
-    mkdir -p "$BUILD_DIR/ir"
-    cd "$BUILD_DIR/ir"
-    local -a members
-    mapfile -t members < <("$TARGET_ARCH-ar" t "$library" | grep -E "^$crate-[a-f0-9]+\\.$crate\\.[a-f0-9]+-cgu\\.[0-9]+\\.rcgu\\.o$")
-    if (( ${#members[@]} == 0 )); then echo "Missing Rust IR for $crate" >&2; exit 1; fi
-    for obj in "${members[@]}"; do
-        "$TARGET_ARCH-ar" p "$library" "$obj" > crate.bc
-        "$TARGET_ARCH-clang" -flto=full -x ir -c crate.bc -o "$obj"
-    done
-    "$TARGET_ARCH-ar" rcs "$library" "${members[@]}"
-)
 
 # Some projects do not install metadata for their static targets.
 static_pc() {

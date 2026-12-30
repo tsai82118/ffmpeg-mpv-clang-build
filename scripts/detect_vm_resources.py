@@ -12,14 +12,6 @@ import shutil
 from typing import Any
 
 
-FULL_LTO_TIER0_RUST = ("libdovi",)
-FULL_LTO_TIER0_C_GPL = ("opus", "lame", "soxr", "zimg", "vmaf", "libass", "libplacebo")
-FULL_LTO_TIER0_C_NONFREE = ("fdk-aac", "fdk-xhe-aac")
-FULL_LTO_TIER1_RUST = FULL_LTO_TIER0_RUST + ("rav1e",)
-FULL_LTO_TIER2_RUST = FULL_LTO_TIER1_RUST + ("librsvg",)
-FULL_LTO_TIER3_RUST = FULL_LTO_TIER2_RUST
-
-
 def _read_text(path: Path) -> str:
     try:
         return path.read_text(encoding="ascii").strip()
@@ -134,50 +126,6 @@ def detect_disk(work_path: Path) -> tuple[float, float]:
     return usage.total / (1024 ** 3), usage.free / (1024 ** 3)
 
 
-def select_full_lto_plan(
-    eff_ram_gb: float,
-    eff_cpus: int,
-    override: str = "auto",
-    license_mode: str = "gpl",
-    avail_ram_gb: float | None = None,
-    swap_gb: float = 0.0,
-) -> dict[str, object]:
-    if license_mode not in {"gpl", "nonfree"}:
-        raise ValueError("license_mode must be 'gpl' or 'nonfree'")
-    normalized = override.strip().lower()
-    if normalized == "auto":
-        if avail_ram_gb is not None and avail_ram_gb < 5.0 and swap_gb < 2.0:
-            tier = None
-        else:
-            lto_ram = eff_ram_gb
-            if avail_ram_gb is not None:
-                lto_ram = min(eff_ram_gb, avail_ram_gb + min(swap_gb, 4.0))
-            tier = 0 if lto_ram < 16.0 else 1 if lto_ram < 36.0 else 2 if lto_ram < 80.0 else 3
-    elif normalized in {"off", "none", "disable", "disabled"}:
-        tier = None
-    elif normalized in {"0", "1", "2", "3"}:
-        tier = int(normalized)
-    else:
-        raise ValueError(f"unknown full LTO tier override: {override!r}")
-
-    tier0_c = FULL_LTO_TIER0_C_GPL + (FULL_LTO_TIER0_C_NONFREE if license_mode == "nonfree" else ())
-    tier1_c = tier0_c + ("x264", "dav1d", "x265", "mpv", "kvazaar", "openh264", "liblc3", "libvidstab", "rubberband")
-    tier2_c = tier1_c + ("svtav1", "aom", "vpx", "vvenc", "vvdec", "libjxl", "xeve", "xevd", "openapv", "svtjpegxs", "whisper", "libwebp", "openjpeg", "lcms2", "freetype2", "harfbuzz")
-    tier3_c = tier2_c + ("ffmpeg",)
-    c_tiers = ((), tier0_c, tier1_c, tier2_c, tier3_c)
-    rust_tiers = ((), FULL_LTO_TIER0_RUST, FULL_LTO_TIER1_RUST, FULL_LTO_TIER2_RUST, FULL_LTO_TIER3_RUST)
-    active = tier is not None
-    return {
-        "FULL_LTO_TIER": str(tier) if active else "off",
-        "FULL_LTO_LABEL": f"Tier {tier}" if active else "Off",
-        "FULL_LTO_PARTITIONS": 1 if active else 0,
-        "FULL_LTO_C_PKGS": c_tiers[tier + 1] if active else (),
-        "FULL_LTO_RUST_PKGS": rust_tiers[tier + 1] if active else (),
-        "FULL_LTO_EFF_RAM_GB": float(eff_ram_gb),
-        "FULL_LTO_EFF_CPUS": max(1, int(eff_cpus)),
-    }
-
-
 def terminal_thinlto_jobs(base: int, cpus: int, ram_gb: float, available_gb: float, swap_gb: float) -> int:
     """Allow a serialized final link to borrow one job on a healthy 4+ CPU runner."""
     if (base == 2 and cpus >= 4 and ram_gb >= 14.5 and available_gb >= 10.0
@@ -192,7 +140,6 @@ def compute_profile(
     avail_ram_gb: float,
     swap_gb: float,
     disk_free_gb: float,
-    full_lto_override: str = "auto",
     license_mode: str = "gpl",
     top_jobs: int | None = None,
 ) -> dict[str, object]:
@@ -276,10 +223,8 @@ def compute_profile(
     cargo_build_jobs = min(cargo_build_jobs, per_project)
 
     disk_capped_ccache = max(1, min(ccache_gb, int(math.floor(max(1.0, disk_free_gb * 0.15)))))
-    full_lto = select_full_lto_plan(
-        eff_ram_gb, eff_cpus, full_lto_override, license_mode,
-        avail_ram_gb=avail_ram_gb, swap_gb=swap_gb,
-    )
+    if license_mode not in {"gpl", "nonfree"}:
+        raise ValueError("license_mode must be 'gpl' or 'nonfree'")
     profile: dict[str, object] = {
         "VM_TIER": tier,
         "EFF_CPUS": eff_cpus,
@@ -301,7 +246,6 @@ def compute_profile(
         "MIMALLOC_PURGE_DELAY": mimalloc_purge_delay,
         "CCACHE_MAXSIZE": f"{disk_capped_ccache}G",
         "AUTO_PRUNE_BUILD": auto_prune_build,
-        **full_lto,
     }
     return {f"AUTO_{key}": value for key, value in profile.items()}
 
@@ -321,11 +265,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="Print the resource report as JSON")
     parser.add_argument("--report", nargs="?", const="", help="Write a JSON report in work-dir, or to the optional path")
     parser.add_argument("--license", choices=["gpl", "nonfree"], default="gpl")
-    parser.add_argument(
-        "--full-lto-tier",
-        default="auto",
-        choices=["auto", "off", "none", "disable", "disabled", "0", "1", "2", "3"],
-    )
     parser.add_argument("--simulate-cpus", type=int)
     parser.add_argument("--top-jobs", type=int, help="Account for a manual top-level Ninja override")
     parser.add_argument("--simulate-ram-gb", type=float)
@@ -354,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
         swap = min(host_swap, float(cgroup_swap)) if cgroup_swap is not None else host_swap
     if args.simulate_disk_gb is not None:
         disk_free = args.simulate_disk_gb
-    profile = compute_profile(cpus, ram, avail_ram, swap, disk_free, args.full_lto_tier, args.license, args.top_jobs)
+    profile = compute_profile(cpus, ram, avail_ram, swap, disk_free, args.license, args.top_jobs)
     report: dict[str, Any] = {
         "physical_cpus": physical_cpus,
         "affinity_cpus": affinity_cpus,
@@ -376,8 +315,7 @@ def main(argv: list[str] | None = None) -> int:
             "AUTO_JOB_BUDGET", "AUTO_AVAIL_RAM_GB", "AUTO_TERMINAL_THINLTO_JOBS",
             "AUTO_SUB_MAKEJOBS", "AUTO_THINLTO_JOBS", "AUTO_LLD_LTO_ALL_THREADS", "AUTO_CARGO_BUILD_JOBS",
             "AUTO_CARGO_CODEGEN_UNITS", "AUTO_RUST_LTO", "AUTO_LLVM_PARALLEL_LINK_JOBS", "AUTO_USE_MIMALLOC",
-            "AUTO_MIMALLOC_PURGE_DELAY", "AUTO_CCACHE_MAXSIZE", "AUTO_AUTO_PRUNE_BUILD", "AUTO_FULL_LTO_TIER",
-            "AUTO_FULL_LTO_LABEL", "AUTO_FULL_LTO_PARTITIONS", "AUTO_FULL_LTO_C_PKGS", "AUTO_FULL_LTO_RUST_PKGS",
+            "AUTO_MIMALLOC_PURGE_DELAY", "AUTO_CCACHE_MAXSIZE", "AUTO_AUTO_PRUNE_BUILD",
         ):
             print(f"{key}={_shell_quote(profile[key])}")
     elif args.json:

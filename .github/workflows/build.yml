@@ -9,11 +9,6 @@ on:
         type: choice
         options: [nightly, stable, both]
         default: nightly
-      full_lto_tier:
-        description: Selective Full LTO
-        type: choice
-        options: ['off', auto, '0', '1', '2', '3']
-        default: 'off'
       pgo_training:
         description: Train only synthetic PGO profiles for a single channel
         type: boolean
@@ -28,7 +23,6 @@ permissions:
 
 env:
   TRAIN: ${{ inputs.pgo_training || false }}
-  FULL_LTO_TIER: ${{ inputs.full_lto_tier || 'off' }}
 
 concurrency:
   group: full-${{ github.ref }}
