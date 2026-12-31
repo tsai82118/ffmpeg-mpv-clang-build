@@ -1,0 +1,22 @@
+{
+  "fdk-aac": {
+    "stage": "scripts.d/61-nonfree-audio.sh",
+    "source_type": "git",
+    "repo": "https://github.com/mstorsjo/fdk-aac.git",
+    "ref": "v3.0.0",
+    "ref_kind": "tag",
+    "license": "LicenseRef-Fraunhofer-FDK-AAC AND LicenseRef-Fraunhofer-FDK-xHE-AAC",
+    "nonfree_only": true,
+    "depends": []
+  },
+  "mpeghdec": {
+    "stage": "scripts.d/61-nonfree-audio.sh",
+    "source_type": "git",
+    "repo": "https://github.com/Fraunhofer-IIS/mpeghdec.git",
+    "ref": "r4.0.1",
+    "ref_kind": "tag",
+    "license": "LicenseRef-Fraunhofer-FDK-MPEG-H",
+    "nonfree_only": true,
+    "depends": []
+  }
+}

@@ -43,6 +43,13 @@ cd "$BUILD_DIR"
 LICENSE_FLAGS=(--enable-gpl --enable-version3)
 if [[ "$LICENSE" == "nonfree" ]]; then
     LICENSE_FLAGS+=(--enable-nonfree)
+    if [[ "$PROFILE" == full ]]; then
+        LICENSE_FLAGS+=(--enable-libfdk-aac --enable-libfdk-xhe-aac --enable-libmpeghdec)
+    fi
+fi
+programs=(--enable-ffmpeg --enable-ffprobe --enable-ffplay)
+if [[ "${LOCAL_PRODUCT:-}" == mpv ]]; then
+    programs=(--disable-programs)
 fi
 
 probe=0
@@ -121,9 +128,7 @@ if ! CONF="$probe" "$SRC_DIR/configure" \
     --enable-nvdec \
     --enable-cuda-llvm \
     --enable-sdl2 \
-    --enable-ffmpeg \
-    --enable-ffprobe \
-    --enable-ffplay \
+    "${programs[@]}" \
     --disable-doc \
     --disable-debug \
     --disable-libxcb \
@@ -150,6 +155,7 @@ python3 -B "$SCRIPT_DIR/terminal_build.py" build make -j"$JOBS"
 make install
 
 cp -f ffbuild/config.mak "$WORK_DIR/ffmpeg-config.mak"
+if [[ "${LOCAL_PRODUCT:-}" == mpv ]]; then exit 0; fi
 mkdir -p "$STAGE_FFMPEG"
 for exe in ffmpeg.exe ffprobe.exe ffplay.exe; do
     if [[ ! -s "$PREFIX/bin/$exe" ]]; then

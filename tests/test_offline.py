@@ -28,6 +28,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from source_cases import SourceTests
+from nonfree_cases import NonfreeTests
 
 
 def load_module(path: Path, name: str):

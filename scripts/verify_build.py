@@ -740,6 +740,10 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
                     if listing.returncode:
                         raise RuntimeError(f"Unable to list mpv {kind} decoders")
                     names = decoder_names(listing.stdout.splitlines(), kind, player=True)
+                    if args.license == "nonfree" and args.profile == "full" and kind == "A":
+                        missing = {"libfdk_aac", "libmpeghdec"} - set(names)
+                        if missing:
+                            raise RuntimeError(f"Missing mpv nonfree decoders: {sorted(missing)}")
                     if names != decoders.setdefault(kind, names):
                         raise RuntimeError(f"Combined build has inconsistent {kind} decoders")
                     print(f"  [MPV DECODERS] {kind}={len(names)}")
@@ -927,7 +931,7 @@ def main() -> int:
             print(f"  [HASH OK] Wrote {sums_path.name}")
 
         config_summary: dict[str, bool] = {}
-        if args.config_mak and args.package in ("combined", "ffmpeg"):
+        if args.config_mak and (args.package in ("combined", "ffmpeg") or args.license == "nonfree"):
             if not args.config_mak.is_file():
                 raise FileNotFoundError(f"config.mak not found: {args.config_mak}")
             cm_text = args.config_mak.read_text(encoding="utf-8", errors="replace")
@@ -1045,6 +1049,20 @@ def main() -> int:
                 raise RuntimeError(
                     f"LICENSE.txt in GPLv3 archive ({stage_dir}) must contain the full GNU GPLv3 text, not MIT or another license."
                 )
+
+        if args.license == "nonfree" and args.profile == "full":
+            if "DO NOT REDISTRIBUTE" not in (stage_dir / "LICENSE.txt").read_text(encoding="utf-8"):
+                raise RuntimeError("Missing local-only warning")
+            if json.loads((stage_dir / "revisions.json").read_text(encoding="utf-8"))["license"] != "nonfree":
+                raise RuntimeError("Nonfree archive has mismatched provenance")
+            for doc in ("THIRD_PARTY_LICENSES.md", "LICENSES/GPL-3.0.txt"):
+                if not (stage_dir / doc).stat().st_size:
+                    raise RuntimeError(f"Empty {doc}")
+            for name in ("vvenc-LICENSE.txt", "vvdec-LICENSE.txt", "lcevcdec-LICENSE.md",
+                         "lcevcdec-COPYING.txt", "fdk-aac-NOTICE", "fdk-aac-NOTICE-xhe-aac",
+                         "mpeghdec-LICENSE.txt"):
+                if not (stage_dir / "LICENSES" / "third-party" / name).stat().st_size:
+                    raise RuntimeError(f"Empty nonfree notice: {name}")
 
         shaders_info: dict | None = None
         if args.expect_curated_shaders and args.package in ("combined", "mpv"):

@@ -11,6 +11,7 @@ collect_notices() (
         fi
     done
     case "$pkg" in
+        fdk-aac) nested=xhe-aac/NOTICE; name=NOTICE-xhe-aac ;;
         avisynth) nested=distrib/docs/english/source/avisynthdoc/license.rst; name=LICENSE.rst ;;
         glib) nested=LICENSES/LGPL-2.1-or-later.txt; name=LICENSE-LGPL-2.1-or-later.txt ;;
         liblensfun) nested=docs/lgpl-3.0.txt; name=LICENSE-lgpl-3.0.txt ;;

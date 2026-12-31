@@ -1,0 +1,7 @@
+NONFREE — LOCAL USE ONLY. DO NOT REDISTRIBUTE.
+
+This archive was built locally with FFmpeg --enable-nonfree.
+Keep the binaries and archives private. Do not upload or mirror them.
+The repository's MIT license covers the build scripts, not these binaries.
+See THIRD_PARTY_LICENSES.md, LICENSES/ and revisions.json for component
+notices and source information. No patent license is granted here.

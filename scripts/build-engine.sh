@@ -15,6 +15,7 @@ RUST_TARGET_TRIPLE="x86_64-pc-windows-gnu"
 
 GCC_ARCH="x86-64-v3"
 LICENSE="gpl"
+LOCAL_PRODUCT=""
 PROFILE="minimal"
 CHANNEL="nightly"
 MANIFEST_PATH="$REPO_ROOT/packages/manifest.json"
@@ -81,6 +82,7 @@ EOF
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --arch) GCC_ARCH="$2"; shift 2 ;;
+        --local-product) LOCAL_PRODUCT="${2:?Missing local product}"; shift 2 ;;
         --license) LICENSE="$2"; shift 2 ;;
         --profile) PROFILE="$2"; shift 2 ;;
         --channel) CHANNEL="$2"; shift 2 ;;
@@ -116,15 +118,26 @@ case "$LICENSE" in
     gpl|nonfree) ;;
     *) echo "ERROR: Invalid --license '$LICENSE'" >&2; exit 2 ;;
 esac
+if [[ -n "$LOCAL_PRODUCT" ]]; then
+    case "$LOCAL_PRODUCT" in ffmpeg|mpv|both) ;; *) exit 2 ;; esac
+    if [[ "$LICENSE" != nonfree || "$PROFILE" != full || -n "${GITHUB_ACTIONS:-}" ||
+          "$SKIP_SMOKE" == 1 || "$PGO_TRAIN" == 1 || -z "$TOOLCHAIN_DIGEST" ||
+          "$TOOLCHAIN_DIGEST" != "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image_digest"])' "$REPO_ROOT/toolchain.lock.json")" ]]; then
+        echo "Local products require locked nonfree full builds with smoke and no training" >&2
+        exit 2
+    fi
+    REQUIRE_SMOKE=1
+fi
+export LOCAL_PRODUCT
 case "$PROFILE" in
     minimal) ;;
-    full) [[ "$LICENSE" == gpl ]] || { echo "The full dependency set is GPL-only" >&2; exit 2; } ;;
+    full) [[ "$LICENSE" == gpl || -n "$LOCAL_PRODUCT" ]] || { echo "Use the local launcher for nonfree full builds" >&2; exit 2; } ;;
     *) echo "Invalid --profile: $PROFILE" >&2; exit 2 ;;
 esac
 if [[ "$PGO_TRAIN" == 1 || -n "$PGO_DIR" ]]; then
-    if [[ "$PROFILE" != full || "$LICENSE" != gpl || -z "$TOOLCHAIN_DIGEST" ||
+    if [[ "$PROFILE" != full || ( "$LICENSE" != gpl && -z "$LOCAL_PRODUCT" ) || -z "$TOOLCHAIN_DIGEST" ||
           ( "$PGO_TRAIN" == 1 && -n "$PGO_DIR" ) || "$SKIP_SMOKE" == 1 ]]; then
-        echo "PGO requires full GPL, a locked digest, smoke tests and one PGO mode" >&2
+        echo "PGO requires a full build, a locked digest, smoke tests and one PGO mode" >&2
         exit 2
     fi
     REQUIRE_SMOKE=1
@@ -288,7 +301,7 @@ ENGINE_PHASE_LOG="$(mktemp "$WORK_DIR/.ci-phases.XXXXXXXX")" || ENGINE_PHASE_LOG
 AUTO_SHELL="$(python3 -B "$SCRIPT_DIR/detect_vm_resources.py" --shell --work-dir "$WORK_DIR" --license "$LICENSE")"
 eval "$AUTO_SHELL"
 THIN_IMPORT_FLAGS=""
-if [[ "$PROFILE" == full && "$LICENSE" == gpl ]]; then
+if [[ "$PROFILE" == full ]]; then
     # MinGW LLD owns ThinLTO importing at the final static link.
     THIN_IMPORT_FLAGS="$(python3 -B "$SCRIPT_DIR/target_policy.py" --import-flags)"
     log "ThinLTO product links: $THIN_IMPORT_FLAGS"
@@ -614,6 +627,14 @@ python3 -B "$SCRIPT_DIR/manifest_tool.py" list-stages --pinned "$PINNED_MANIFEST
     --manifest "$MANIFEST_PATH" --repo-root "$REPO_ROOT" --profile "$PROFILE" \
     --channel "$CHANNEL" --license "$LICENSE" --ffmpeg-ref "$FFMPEG_REF" --mpv-ref "$MPV_REF" \
     > "$WORK_DIR/stages.tsv"
+if [[ -n "$LOCAL_PRODUCT" ]]; then
+    for required in fdk-aac mpeghdec ffmpeg; do
+        grep -q "^$required"$'\t' "$WORK_DIR/stages.tsv" || exit 2
+    done
+    last="$(tail -1 "$WORK_DIR/stages.tsv" | cut -f1)"
+    [[ ( "$LOCAL_PRODUCT" == ffmpeg && "$last" == ffmpeg ) ||
+       ( "$LOCAL_PRODUCT" != ffmpeg && "$last" == mpv ) ]] || exit 2
+fi
 source "$SCRIPT_DIR/build-options.sh"
 export SOURCE_EVIDENCE
 SOURCE_EVIDENCE="$(mktemp -d "$WORK_DIR/source-evidence.XXXXXXXX")"
@@ -640,7 +661,9 @@ elif [[ -n "$PGO_DIR" ]]; then
     PGO_FLAG="-fprofile-use=$PGO_DIR/pgo-clang-$GCC_ARCH.profdata"
 fi
 if [[ -n "$PGO_FLAG" ]]; then
-    PGO_PACKAGES="$(python3 -B "$SCRIPT_DIR/target_policy.py" --pgo-stages "$WORK_DIR/stages.tsv")"
+    policy_args=()
+    if [[ "$LOCAL_PRODUCT" == ffmpeg ]]; then policy_args+=(--ffmpeg-only); fi
+    PGO_PACKAGES="$(python3 -B "$SCRIPT_DIR/target_policy.py" --pgo-stages "$WORK_DIR/stages.tsv" "${policy_args[@]}")"
     log "PGO mode=$OPT_PROFILE stages=$PGO_PACKAGES"
 fi
 mapfile -t STAGE_LINES < "$WORK_DIR/stages.tsv"
@@ -701,38 +724,31 @@ python3 -B "$SCRIPT_DIR/manifest_tool.py" write-revisions \
 if [[ "$LICENSE" == "gpl" ]]; then
     REPO_LICENSE_FILE="$REPO_ROOT/licenses/GPL-3.0.txt"
 else
-    REPO_LICENSE_FILE="$REPO_ROOT/LICENSE"
+    REPO_LICENSE_FILE="$REPO_ROOT/licenses/NONFREE.txt"
 fi
-python3 -B "$SCRIPT_DIR/bundle_licenses.py" \
-    --src-dir "$NOTICE_DIR" \
-    --repo-license "$REPO_LICENSE_FILE" \
-    --revisions "$REVISIONS_JSON" \
-    --out-dir "$STAGE_FFMPEG" \
-    --package ffmpeg \
-    --license "$LICENSE" \
-    --repo-url "$REPO_URL" \
-    --repo-sha "$REPO_SHA"
-python3 -B "$SCRIPT_DIR/bundle_licenses.py" \
-    --src-dir "$NOTICE_DIR" \
-    --repo-license "$REPO_LICENSE_FILE" \
-    --revisions "$REVISIONS_JSON" \
-    --out-dir "$STAGE_MPV" \
-    --package mpv \
-    --license "$LICENSE" \
-    --repo-url "$REPO_URL" \
-    --repo-sha "$REPO_SHA"
+products=(ffmpeg mpv)
+if [[ -n "$LOCAL_PRODUCT" && "$LOCAL_PRODUCT" != both ]]; then products=("$LOCAL_PRODUCT"); fi
+for product in "${products[@]}"; do
+    python3 -B "$SCRIPT_DIR/bundle_licenses.py" \
+        --src-dir "$NOTICE_DIR" --repo-license "$REPO_LICENSE_FILE" \
+        --revisions "$REVISIONS_JSON" --out-dir "$WORK_DIR/stage-$product" \
+        --package "$product" --license "$LICENSE" --repo-url "$REPO_URL" --repo-sha "$REPO_SHA"
+done
 
 # Verify staged binaries (PE32+, GUARD_CF, zero stray DLLs, GPLv3 license, Wine64 smoke).
 VERIFY_SMOKE_ARGS=()
 VERIFY_PROFILE_ARGS=(--opt-profile "$OPT_PROFILE"
     --thinlto-import-flags="$THIN_IMPORT_FLAGS" --pgo-packages "$PGO_PACKAGES")
 if [[ "$PROFILE" == full ]]; then
-    VERIFY_PROFILE_ARGS+=(--mingw-prefix "$PREFIX" --expect-wave3 --expect-curated-shaders
-        --expect-player-suite --libmpv-probe "$WORK_DIR/mpv-client-smoke.exe")
-    python3 -B "$SCRIPT_DIR/sync_mpv_shaders.py" --mpv-dir "$STAGE_MPV" \
-        --mode Official --skip-input-plus --export-licenses-dir "$STAGE_MPV/LICENSES/shaders"
-    cp "$SCRIPT_DIR/Sync-MpvShaders.ps1" "$STAGE_MPV/"
-    cp "$REPO_ROOT/packages/README-MPV-SHADERS.txt" "$STAGE_MPV/"
+    VERIFY_PROFILE_ARGS+=(--mingw-prefix "$PREFIX" --expect-wave3)
+    if [[ "$LOCAL_PRODUCT" != ffmpeg ]]; then
+        VERIFY_PROFILE_ARGS+=(--expect-curated-shaders --expect-player-suite
+            --libmpv-probe "$WORK_DIR/mpv-client-smoke.exe")
+        python3 -B "$SCRIPT_DIR/sync_mpv_shaders.py" --mpv-dir "$STAGE_MPV" \
+            --mode Official --skip-input-plus --export-licenses-dir "$STAGE_MPV/LICENSES/shaders"
+        cp "$SCRIPT_DIR/Sync-MpvShaders.ps1" "$STAGE_MPV/"
+        cp "$REPO_ROOT/packages/README-MPV-SHADERS.txt" "$STAGE_MPV/"
+    fi
     sccache --show-stats | tee "$WORK_DIR/sccache-stats.txt"
     awk '/^(Cache hits |Cache misses |Cache hit rate |Non-cacheable calls )/ {
         print "[sccache]", $0
@@ -746,32 +762,15 @@ if [[ "$REQUIRE_SMOKE" -eq 1 ]]; then
 fi
 
 engine_phase_begin "verify-stage"
-python3 -B "$SCRIPT_DIR/verify_build.py" \
-    --target "$STAGE_FFMPEG" \
-    --package ffmpeg \
-    --license "$LICENSE" \
-    --profile "$PROFILE" \
-    "${VERIFY_PROFILE_ARGS[@]}" \
-    --config-mak "$WORK_DIR/ffmpeg-config.mak" \
-    --gcc-arch "clang-${GCC_ARCH}" \
-    --ffmpeg-ref "$RESOLVED_FFMPEG_REF" \
-    --ffmpeg-commit "$RESOLVED_FFMPEG_COMMIT" \
-    --manifest-sha256 "$MANIFEST_SHA256" \
-    --toolchain-digest "$TOOLCHAIN_DIGEST" \
-    "${VERIFY_SMOKE_ARGS[@]}"
-
-python3 -B "$SCRIPT_DIR/verify_build.py" \
-    --target "$STAGE_MPV" \
-    --package mpv \
-    --license "$LICENSE" \
-    --profile "$PROFILE" \
-    "${VERIFY_PROFILE_ARGS[@]}" \
-    --gcc-arch "clang-${GCC_ARCH}" \
-    --ffmpeg-ref "$RESOLVED_FFMPEG_REF" \
-    --ffmpeg-commit "$RESOLVED_FFMPEG_COMMIT" \
-    --manifest-sha256 "$MANIFEST_SHA256" \
-    --toolchain-digest "$TOOLCHAIN_DIGEST" \
-    "${VERIFY_SMOKE_ARGS[@]}"
+for product in "${products[@]}"; do
+    python3 -B "$SCRIPT_DIR/verify_build.py" \
+        --target "$WORK_DIR/stage-$product" --package "$product" \
+        --license "$LICENSE" --profile "$PROFILE" "${VERIFY_PROFILE_ARGS[@]}" \
+        --config-mak "$WORK_DIR/ffmpeg-config.mak" --gcc-arch "clang-${GCC_ARCH}" \
+        --ffmpeg-ref "$RESOLVED_FFMPEG_REF" --ffmpeg-commit "$RESOLVED_FFMPEG_COMMIT" \
+        --manifest-sha256 "$MANIFEST_SHA256" --toolchain-digest "$TOOLCHAIN_DIGEST" \
+        "${VERIFY_SMOKE_ARGS[@]}"
+done
 engine_phase_end
 
 if [[ "$PGO_TRAIN" == 1 ]]; then
@@ -792,16 +791,19 @@ if [[ "$PGO_TRAIN" == 1 ]]; then
 fi
 
 # Package independent ZIP archives + sidecar revisions.json + SHA256SUMS.txt.
-FFMPEG_ZIP="$OUT_DIR/ffmpeg-${LICENSE}-win64-clang-${GCC_ARCH}-cfg-${STAMP}.zip"
-MPV_ZIP="$OUT_DIR/mpv-${LICENSE}-win64-clang-${GCC_ARCH}-cfg-${STAMP}.zip"
-rm -f "$FFMPEG_ZIP" "$MPV_ZIP" "$OUT_DIR/SHA256SUMS.txt"
-
-python3 - "$STAGE_FFMPEG" "$FFMPEG_ZIP" "$STAGE_MPV" "$MPV_ZIP" <<'PY_ZIP'
+archives=()
+pairs=()
+for product in "${products[@]}"; do
+    archive="$product-${LICENSE}-win64-clang-${GCC_ARCH}-cfg-${STAMP}.zip"
+    archives+=("$archive")
+    pairs+=("$WORK_DIR/stage-$product" "$OUT_DIR/$archive")
+done
+python3 - "${pairs[@]}" <<'PY_ZIP'
 from pathlib import Path
 import sys
 import zipfile
 
-pairs = [(Path(sys.argv[1]), Path(sys.argv[2])), (Path(sys.argv[3]), Path(sys.argv[4]))]
+pairs = zip(map(Path, sys.argv[1::2]), map(Path, sys.argv[2::2]))
 for src_dir, out_zip in pairs:
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for path in sorted(src_dir.rglob("*")):
@@ -811,30 +813,20 @@ for src_dir, out_zip in pairs:
 PY_ZIP
 
 cp -f "$REVISIONS_JSON" "$OUT_DIR/revisions.json"
-(cd "$OUT_DIR" && sha256sum "$(basename "$FFMPEG_ZIP")" "$(basename "$MPV_ZIP")" > SHA256SUMS.txt)
+(cd "$OUT_DIR" && sha256sum "${archives[@]}" > SHA256SUMS.txt)
 cat "$OUT_DIR/SHA256SUMS.txt"
 
-# Re-verify packaged ZIP archives (Zip Slip / CRC / checksum / PE / license).
-python3 -B "$SCRIPT_DIR/verify_build.py" \
-    --target "$FFMPEG_ZIP" \
-    --package ffmpeg \
-    --license "$LICENSE" \
-    --profile "$PROFILE" \
-    "${VERIFY_PROFILE_ARGS[@]}" \
-    --verify-existing-sums \
-    --no-report
-python3 -B "$SCRIPT_DIR/verify_build.py" \
-    --target "$MPV_ZIP" \
-    --package mpv \
-    --license "$LICENSE" \
-    --profile "$PROFILE" \
-    "${VERIFY_PROFILE_ARGS[@]}" \
-    --verify-existing-sums \
-    --no-report
+# Re-verify each packaged ZIP (Zip Slip / CRC / checksum / PE / license).
+for index in "${!products[@]}"; do
+    python3 -B "$SCRIPT_DIR/verify_build.py" \
+        --target "$OUT_DIR/${archives[index]}" --package "${products[index]}" \
+        --license "$LICENSE" --profile "$PROFILE" "${VERIFY_PROFILE_ARGS[@]}" \
+        --verify-existing-sums --no-report
+done
 
 if [[ -n "$CCACHE_BIN" ]]; then
     log "[ccache] stats summary"
     CCACHE_DIR="$CCACHE_DIR" "$CCACHE_BIN" --show-stats || true
 fi
 emit_engine_phase_summary
-log "$PROFILE build complete: $FFMPEG_ZIP and $MPV_ZIP"
+log "$PROFILE build complete: $OUT_DIR (${archives[*]})"

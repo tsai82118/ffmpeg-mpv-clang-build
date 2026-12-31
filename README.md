@@ -27,6 +27,10 @@ FFmpeg、ffprobe、ffplay 和 mpv 在最終連結時採用 `-import-instr-limit=
 
 **新版 M0 的完整產品 PGO 尚待驗收。** 一般 CI 有相容的雙架構資料時會自動回用。缺少資料、超過有效期或只涵蓋舊版五個目標時，CI 保留上述 ThinLTO 設定，略過 PGO 且不自動重訓。手動指定不相容的 `--pgo-dir` 會報錯。[歷史實測報告](docs/m3-lto.md) 保留原先 15 組冷建置、30 個 ZIP 與同機編解碼量測，尚無新配置的效能或體積數據。
 
+### WSL2 本機 nonfree 建置（實驗性）
+
+在 WSL2 使用 `bash scripts/build-nonfree.sh --dry-run` 預覽，移除 `--dry-run` 即以鎖定的 M0 映像建置。可選 stable、nightly 或 daily，並指定 FFmpeg、mpv 或兩者。**腳本可分享，nonfree 產物只供本機自用，請勿散布。** [建置範例、PGO 回用與驗收狀態](docs/wsl-nonfree.md)
+
 ### Windows 播放器與來源驗證
 
 完整 GPL 配置在 FFmpeg 之後才安裝播放器專用依賴。mpv.exe 靜態連結 FFmpeg，另附可供其他程式嵌入的 libmpv DLL、MinGW 匯入庫和公開標頭。Windows 版啟用 Win32 threads、WASAPI、D3D11、Vulkan、OpenGL、ANGLE、VA-API Win32、CUDA 互通、SDL2、OpenAL、MuJS、LuaJIT、subrandr、VapourSynth、壓縮檔、CDDA、DVD-Audio、DVD 導覽與 Blu-ray。解碼器清單由本次 FFmpeg 提供，硬體加速仍取決於驅動與裝置。最小配置不需要這組附加庫。

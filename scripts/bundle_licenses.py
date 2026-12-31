@@ -111,6 +111,8 @@ def main() -> int:
     copied_third_party = copy_third_party_notices(args.src_dir, args.out_dir)
     if json.loads(args.revisions.read_text(encoding="utf-8")).get("profile") == "full":
         mandatory = {"vvenc-LICENSE.txt", "vvdec-LICENSE.txt", "lcevcdec-LICENSE.md", "lcevcdec-COPYING.txt"}
+        if args.license == "nonfree":
+            mandatory.update({"fdk-aac-NOTICE", "fdk-aac-NOTICE-xhe-aac", "mpeghdec-LICENSE.txt"})
         missing = mandatory.difference(copied_third_party)
         if missing:
             raise SystemExit(f"Missing mandatory verbatim notices: {sorted(missing)}")
@@ -120,6 +122,17 @@ def main() -> int:
         shutil.copy2(args.revisions, rev_dst)
 
     rev_data = json.loads(args.revisions.read_text(encoding="utf-8"))
+    if args.license == "nonfree":
+        if rev_data.get("license") != "nonfree" or "DO NOT REDISTRIBUTE" not in license_text:
+            raise SystemExit("Local nonfree builds require matching notices and revisions")
+        components = args.out_dir / "LICENSES"
+        components.mkdir(exist_ok=True)
+        shutil.copyfile(args.repo_license.with_name("GPL-3.0.txt"), components / "GPL-3.0.txt")
+        lines = [f"# Local {args.package} build", "", license_text.strip(), "",
+                 "Component terms and notices are under LICENSES/. See revisions.json for exact sources.", ""]
+        lines.extend(f"- {name}" for name in sorted(copied_third_party))
+        write_utf8_lf(args.out_dir / "THIRD_PARTY_LICENSES.md", "\n".join(lines) + "\n")
+        return 0
     revisions: dict[str, str] = rev_data.get("revisions", {})
     repo_urls: dict[str, str] = rev_data.get("repo_urls", {})
     clang_ver = rev_data.get("clang_version", "unknown")
