@@ -421,10 +421,11 @@ else
         LLD_GC="--gc-sections --icf=safe"
     fi
 fi
+# Serialise the large terminal links even when telemetry is off.
+if [[ "\${CONF:-0}" != "1" && -n "\${CI_THINLTO_TARGET:-}" && -n "\${CI_LLD_LOCK_FILE:-}" ]]; then
+    exec python3 -B "$SCRIPT_DIR/terminal_build.py" link "\$CI_LLD_LOCK_FILE" "\$PROG" "\$@" \$FLAGS \$LTO_OPT \$LLD_GC \$SKIP_OPT
+fi
 if [[ "\${CONF:-0}" != "1" && -n "\${CI_LINK_TRACE:-}" && -f "\${CI_LINK_METRICS:-}" ]]; then
-    if [[ -n "\${CI_THINLTO_TARGET:-}" && -n "\${CI_LLD_LOCK_FILE:-}" ]]; then
-        exec python3 -B "$SCRIPT_DIR/terminal_build.py" link "\$CI_LLD_LOCK_FILE" "\$PROG" "\$@" \$FLAGS \$LTO_OPT \$LLD_GC \$SKIP_OPT
-    fi
     exec python3 -B "\$CI_LINK_METRICS" measure-link "\${CI_LINK_PHASE:-cross}" "\$CI_LINK_TRACE" -- "\$PROG" "\$@" \$FLAGS \$LTO_OPT \$LLD_GC \$SKIP_OPT
 fi
 exec "\$PROG" "\$@" \$FLAGS \$LTO_OPT \$LLD_GC \$SKIP_OPT
@@ -614,6 +615,15 @@ python3 -B "$SCRIPT_DIR/manifest_tool.py" list-stages --pinned "$PINNED_MANIFEST
     --channel "$CHANNEL" --license "$LICENSE" --ffmpeg-ref "$FFMPEG_REF" --mpv-ref "$MPV_REF" \
     > "$WORK_DIR/stages.tsv"
 source "$SCRIPT_DIR/build-options.sh"
+export SOURCE_EVIDENCE
+SOURCE_EVIDENCE="$(mktemp -d "$WORK_DIR/source-evidence.XXXXXXXX")"
+SOURCE_ARGS=(--pinned "$PINNED_MANIFEST" --manifest "$MANIFEST_PATH" --repo-root "$REPO_ROOT"
+    --profile "$PROFILE" --channel "$CHANNEL" --license "$LICENSE" --ffmpeg-ref "$FFMPEG_REF"
+    --mpv-ref "$MPV_REF" --evidence-dir "$SOURCE_EVIDENCE" --arch "$GCC_ARCH" --stamp "$STAMP")
+record_source_patch() {
+    python3 -B "$SCRIPT_DIR/source_evidence.py" patch "$SOURCE_EVIDENCE" "$PKG_NAME" "$STAGE_SOURCE"
+}
+export -f record_source_patch
 PGO_PACKAGES=""
 if [[ "$PGO_TRAIN" == 1 ]]; then
     OPT_PROFILE=train
@@ -645,7 +655,7 @@ for line in "${STAGE_LINES[@]}"; do
     log "Stage: ${pkg} (${stage_rel})"
     engine_phase_begin "$pkg" "$pkg_build"
     python3 -B "$SCRIPT_DIR/manifest_tool.py" fetch \
-        --pinned "$PINNED_MANIFEST" \
+        "${SOURCE_ARGS[@]}" \
         --package "$pkg" \
         --dest "$pkg_src"
 
@@ -659,11 +669,13 @@ for line in "${STAGE_LINES[@]}"; do
 
     (
         export SRC_DIR="$pkg_src"
+        export STAGE_SOURCE="$pkg_src"
         export BUILD_DIR="$pkg_build"
         export PKG_NAME="$pkg" PKG_REF="$pkg_ref"
         stage_options "$pkg"
         bash "$stage_path"
     )
+    python3 -B "$SCRIPT_DIR/source_evidence.py" finish "$SOURCE_EVIDENCE" "$pkg" "$pkg_src"
     unset CI_LINK_METRICS CI_LINK_PHASE CI_LINK_TRACE
     sanitize_and_verify_pkgconfig "$pkg"
     if [[ "$PROFILE" == full ]]; then
@@ -680,7 +692,7 @@ if [[ -z "$TOOLCHAIN_DIGEST" ]]; then
 fi
 REVISIONS_JSON="$WORK_DIR/revisions.json"
 python3 -B "$SCRIPT_DIR/manifest_tool.py" write-revisions \
-    --pinned "$PINNED_MANIFEST" \
+    "${SOURCE_ARGS[@]}" \
     --out "$REVISIONS_JSON" \
     --clang-version "$CLANG_VER" \
     --repo-sha "$REPO_SHA" \
@@ -715,7 +727,8 @@ VERIFY_SMOKE_ARGS=()
 VERIFY_PROFILE_ARGS=(--opt-profile "$OPT_PROFILE"
     --thinlto-import-flags="$THIN_IMPORT_FLAGS" --pgo-packages "$PGO_PACKAGES")
 if [[ "$PROFILE" == full ]]; then
-    VERIFY_PROFILE_ARGS+=(--mingw-prefix "$PREFIX" --expect-wave3 --expect-curated-shaders)
+    VERIFY_PROFILE_ARGS+=(--mingw-prefix "$PREFIX" --expect-wave3 --expect-curated-shaders
+        --expect-player-suite --libmpv-probe "$WORK_DIR/mpv-client-smoke.exe")
     python3 -B "$SCRIPT_DIR/sync_mpv_shaders.py" --mpv-dir "$STAGE_MPV" \
         --mode Official --skip-input-plus --export-licenses-dir "$STAGE_MPV/LICENSES/shaders"
     cp "$SCRIPT_DIR/Sync-MpvShaders.ps1" "$STAGE_MPV/"

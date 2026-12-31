@@ -27,6 +27,8 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from source_cases import SourceTests
+
 
 def load_module(path: Path, name: str):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -871,6 +873,8 @@ class ComplianceAndResourceTests(unittest.TestCase):
                 "revisions": {k: v[:12] for k, v in upstream.items()},
             }
             for arch in ("x86-64-v3", "x86-64"):
+                pin = dict(packages={k: dict(commit=v) for k, v in upstream.items()})
+                DistributionTests.source_fixture(pin, revs_common, arch, "run-1")
                 adir = in_dir / f"pgo-{arch}"
                 adir.mkdir(parents=True)
                 fname = f"pgo-clang-{arch}.profdata"
@@ -897,6 +901,7 @@ class ComplianceAndResourceTests(unittest.TestCase):
                     newline="\n",
                 )
             rc, summary = pr.assemble_pgo_release(
+                pin=pin, stamp="run-1",
                 in_dir=in_dir,
                 out_dir=out_dir,
                 repository="tsai82118/ffmpeg-mpv-clang-build",
@@ -1358,58 +1363,43 @@ class M1BuildEngineTests(unittest.TestCase):
                 self.mt.validate_manifest(p_dag, profile="minimal", license_mode="gpl", channel="nightly", repo_root=REPO_ROOT)
 
     def test_manifest_write_revisions_compatible_with_release_revisions(self) -> None:
-        pkgs, msha, order = self.mt.validate_manifest(
-            self.manifest,
-            profile="minimal",
-            license_mode="gpl",
-            channel="nightly",
-            repo_root=REPO_ROOT,
-        )
-        pinned_pkgs = {}
-        for idx, name in enumerate(order):
-            entry = dict(pkgs[name])
-            entry["commit"] = entry["sha256"] if entry["source_type"] == "tarball" else (f"{idx:02x}" * 20)
-            entry["extra_repos"] = [{**ex, "commit": "a" * 40} for ex in entry["extra_repos"]]
-            pinned_pkgs[name] = entry
-        pinned = {
-            "schema_version": 1,
-            "manifest_sha256": msha,
-            "profile": "minimal",
-            "channel": "nightly",
-            "license": "gpl",
-            "order": order,
-            "ffmpeg_ref": "master",
-            "ffmpeg_commit": pinned_pkgs["ffmpeg"]["commit"],
-            "mpv_ref": "master",
-            "mpv_commit": pinned_pkgs["mpv"]["commit"],
-            "packages": pinned_pkgs,
-        }
-        builder_sha = "f" * 64
-        digest = "sha256:" + "1" * 64
+        import source_evidence as evidence
+        sg = self.mt.sg
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
-            p_pin = tdir / "pinned.json"
-            p_pin.write_text(json.dumps(pinned), encoding="utf-8", newline="\n")
-            r_v3 = tdir / "rev-v3.json"
-            r_base = tdir / "rev-base.json"
-            for out_p in (r_v3, r_base):
-                rc = self.mt.main([
-                    "write-revisions",
-                    "--pinned", str(p_pin),
-                    "--out", str(out_p),
-                    "--clang-version", "23",
-                    "--repo-sha", builder_sha,
-                    "--toolchain-digest", digest,
-                ])
-                self.assertEqual(rc, 0)
-            merged = self.rr.merge_revisions(
-                {"x86-64-v3": r_v3, "x86-64": r_base},
-                builder=builder_sha,
-                ffmpeg=pinned_pkgs["ffmpeg"]["commit"],
-                digest=digest,
-                manifest_sha256=msha,
-            )
-            self.assertEqual(merged["manifest_sha256"], msha)
+            pin_path = tdir / "pinned.json"
+            args = ["--manifest", str(self.manifest), "--profile", "minimal",
+                    "--channel", "nightly", "--license", "gpl"]
+            with mock.patch.object(sg, "lookup", return_value=("branch", "a" * 40)), mock.patch("builtins.print"):
+                self.assertEqual(self.mt.main(["resolve-commits", *args, "--out", str(pin_path)]), 0)
+            pin = json.loads(pin_path.read_bytes())
+            paths = {}
+            builder, digest = "f" * 64, "sha256:" + "1" * 64
+            for arch in ("x86-64-v3", "x86-64"):
+                root = tdir / arch
+                root.mkdir()
+                paths[arch] = root / "revisions.json"
+                cli = ["write-revisions", *args, "--pinned", str(pin_path), "--out", str(paths[arch]),
+                       "--clang-version", "23", "--repo-sha", builder, "--toolchain-digest", digest,
+                       "--arch", arch, "--stamp", "run-1", "--evidence-dir", str(root)]
+                opts = self.mt.build_parser().parse_args(cli)
+                for name, pkg in pin["packages"].items():
+                    receipts = {e["name"]: dict(head=e["commit"], source=e.get("repo", e.get("url")),
+                                                attempts=1, submodules={"child": "a" * 40} if e.get("submodules") else {})
+                                for e in evidence.entries(pkg)}
+                    file = root / (name + ".base")
+                    evidence.write_once(file, dict(identity=evidence.identity(opts, pin), receipts=receipts,
+                                                   package=pkg))
+                    patch = {}
+                    if pkg.get("source_patch"):
+                        patch[name] = dict(head=pkg["commit"], paths=[], digest="")
+                        evidence.write_once(root / (name + ".patch"), patch)
+                    evidence.write_once(root / (name + ".done"), dict(
+                        receipt_sha256=sha256_bytes(file.read_bytes()), patch=patch))
+                self.assertEqual(self.mt.main(cli), 0)
+            merged = self.rr.merge_revisions(paths, builder=builder, digest=digest, stamp="run-1", pin=pin,
+                                              ffmpeg=pin["ffmpeg_commit"], manifest_sha256=pin["manifest_sha256"])
+            self.assertEqual(merged["manifest_sha256"], pin["manifest_sha256"])
             self.assertIn("vulkan-headers", merged["upstream_commits"])
 
     def test_verify_build_minimal_profile_report_and_guards(self) -> None:
@@ -1690,7 +1680,12 @@ class FullBuildTests(unittest.TestCase):
         for channel in ("stable", "nightly"):
             pkgs, _, order = self.mt.validate_manifest(self.args.manifest, profile="full", license_mode="gpl",
                                                        channel=channel, repo_root=REPO_ROOT)
-            self.assertEqual(order[-2:], ["ffmpeg", "mpv"])
+            self.assertEqual(order[-1], "mpv")
+            self.assertEqual([n for n in order if not pkgs[n]["stage"].endswith("85-player.sh")][-2:],
+                             ["ffmpeg", "mpv"])
+            self.assertTrue(all(pkgs[n]["stage"].endswith("85-player.sh") for n in order[order.index("ffmpeg")+1:-1]))
+            self.assertEqual(pkgs["mujs"]["git_mirrors"], ["https://github.com/ArtifexSoftware/mujs.git"])
+            self.assertFalse(pkgs["x264"]["git_mirrors"])
             self.assertEqual(len(self.manifest["profiles"]["minimal"]), 17)
             self.assertLess(set(self.manifest["profiles"]["minimal"]), set(order))
             self.assertEqual(set(order), set(self.manifest["packages"]))
@@ -1710,6 +1705,47 @@ class FullBuildTests(unittest.TestCase):
         self.assertIn("--bit-depth=all", (REPO_ROOT / "scripts.d/55-video.sh").read_text())
         self.assertIn("-DENABLE_MULTILIB=ON", (REPO_ROOT / "scripts.d/55-video.sh").read_text())
 
+    def test_decoder_inventories(self):
+        from verify_build import decoder_names
+        ff = [" V..... = Video", " A....D aac   AAC", " V....D h264  H.264", " V..... libdav1d AV1"]
+        mpv = ["Video decoders:", "    libdav1d (av1) - AV1", "    h264 - H.264"]
+        self.assertEqual(decoder_names(ff, "V"), decoder_names(mpv, "V", player=True))
+        self.assertEqual(decoder_names(ff, "A"), ["aac"])
+        with self.assertRaises(ValueError):
+            decoder_names([" A..... = Audio"], "A")
+
+    def test_full_player_features_sdk_and_shader_templates(self):
+        import sync_mpv_shaders as shaders
+        import verify_build as verify
+        opts = (REPO_ROOT / "scripts.d/90-mpv.sh").read_text()
+        for feature in ("javascript", "libarchive", "cdda", "dvda", "dvdnav", "libbluray",
+                        "subrandr", "openal", "sixel", "uchardet", "rubberband", "vaapi-win32",
+                        "sdl2-gamepad", "sdl2-audio", "sdl2-video"):
+            self.assertIn(f'-D{feature}="$extras"', opts)
+            self.assertIn(feature, verify.PLAYER_FEATURES)
+        self.assertIn("CI_PGO_CLANG_FLAGS=", opts)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for name in (*verify.PLAYER_SDK, "libmpv-2.dll"):
+                (root / name).parent.mkdir(exist_ok=True, parents=True)
+                (root / name).write_bytes(b"fixture")
+            exe = root / "mpv.exe"
+            exe.write_bytes(b"List of enabled features: " + " ".join(sorted(verify.PLAYER_FEATURES)).encode())
+            self.assertEqual(verify.player_suite(root)["DLL"], "libmpv-2.dll")
+            exe.write_bytes(exe.read_bytes().replace(b"javascript", b""))
+            with self.assertRaisesRegex(ValueError, "javascript"):
+                verify.player_suite(root)
+            (root / "include/mpv/client.h").unlink()
+            with self.assertRaisesRegex(ValueError, "SDK"):
+                verify.player_suite(root)
+        template = shaders.INPUT_SHADERS_CONF_NO_INPUT_PLUS
+        self.assertNotRegex(template, r"(?m)^(Alt\+g|Ctrl\+Alt\+)")
+        anime = shaders.PRESETS_CONF.split("[shader-anime]")[1].split('glsl-shaders="')[1].split('"')[0]
+        self.assertIn("CfL_Prediction_Lite", anime)
+        for text in (template, shaders.INPUT_SHADERS_CONF,
+                     (SCRIPTS_DIR / "Sync-MpvShaders.ps1").read_text(encoding="utf-8-sig")):
+            self.assertIn(f'Ctrl+3 no-osd change-list glsl-shaders set "{anime}"', text)
+
     def test_caption_symbols_are_private_to_the_c_and_cpp_build(self):
         recipe = (REPO_ROOT / "scripts.d/51-foundations.sh").read_text()
         caption = recipe.split("    libaribcaption)", 1)[1].split("    libaribb24)", 1)[0]
@@ -1724,17 +1760,19 @@ class FullBuildTests(unittest.TestCase):
         self.assertNotIn("--allow-multiple-definition", recipe)
 
     def test_amf_checkout_fetches_header_cone_and_verifies_head(self):
-        import manifest_tool as manifest
-
-        entry = {"source_type": "git", "repo": "https://example.org/sample.git",
-                 "ref": "master", "commit": "d" * 64}
+        sg = self.mt.sg
         with tempfile.TemporaryDirectory() as tmp:
             for name in ("amf", "libvpl"):
+                entry = dict(name=name, source_type="git", repo="https://example.org/sample.git",
+                             ref="master", git_mirrors=[], ref_kind="branch", extra_repos=[])
+                with mock.patch.object(sg, "lookup", return_value=("branch", "d" * 64)):
+                    entry.update(sg.resolve(entry))
                 pin = {"packages": {name: entry}}
                 args = mock.Mock(package=name, dest=Path(tmp) / name)
-                with mock.patch.object(manifest, "_load_pinned", return_value=pin), \
-                     mock.patch.object(manifest, "_run_git", return_value=entry["commit"]) as git:
-                    self.assertEqual(manifest.cmd_fetch(args), 0)
+                with mock.patch.object(self.mt, "_load_pinned", return_value=pin), \
+                     mock.patch.object(self.mt, "validate_pins"), mock.patch.object(self.mt.evidence, "record"), \
+                     mock.patch.object(sg, "git", return_value=entry["commit"]) as git:
+                    self.assertEqual(self.mt.cmd_fetch(args), 0)
                     calls = [call.args[0] for call in git.call_args_list]
                     cone = ["sparse-checkout", "set", "--cone", "amf/public/include"]
                     checkout = ["checkout", "--detach", "FETCH_HEAD"]
@@ -1743,10 +1781,9 @@ class FullBuildTests(unittest.TestCase):
                     else:
                         self.assertNotIn(cone, calls)
                     self.assertEqual(calls[-1], ["rev-parse", "HEAD"])
-                with mock.patch.object(manifest, "_load_pinned", return_value=pin), \
-                     mock.patch.object(manifest, "_run_git", return_value="e" * 64):
-                    with self.assertRaisesRegex(manifest.ManifestError, "Fetched commit mismatch"):
-                        manifest.cmd_fetch(args)
+                    git.return_value = "e" * 64
+                    with self.assertRaisesRegex(self.mt.ManifestError, "Fetched commit mismatch"):
+                        self.mt.cmd_fetch(args)
 
     def test_win64_abi_and_shallow_version_generation(self):
         video = (REPO_ROOT / "scripts.d/55-video.sh").read_text().split("    x265)")[0]
@@ -1775,14 +1812,17 @@ class FullBuildTests(unittest.TestCase):
             a = self.args
             a.out = Path(td) / "pin.json"
             a.github_output = None
-            with mock.patch.object(self.mt, "resolve_remote_commit",
-                                   side_effect=lambda url, ref: ref if self.mt.GIT_SHA_RE.fullmatch(ref) else "a"*40), \
+            with mock.patch.object(self.mt.sg, "lookup", side_effect=lambda url, ref, kind:
+                                   ("tag" if kind == "auto" else kind, "a" * 40)), \
                  mock.patch("builtins.print"):
                 self.mt.cmd_resolve_commits(a)
             data = json.loads(a.out.read_bytes())
             self.mt.validate_pins(data, a)
             for path, replacement in (
                 (["license"], "nonfree"), (["profile"], "minimal"), (["channel"], "nightly"),
+                (["packages", "dav1d", "transport", "preferred"], "https://example.org/other"),
+                (["packages", "vpx", "transport", "verified"], {"https://example.org/other": "a" * 40}),
+                (["packages", "x264", "git_mirrors"], ["https://example.org/other"]),
                 (["packages", "vvdec", "extra_repos", 0, "commit"], "b"*40),
                 (["packages", "lame", "commit"], "c"*64), (["ffmpeg_commit"], "e"*40),
                 (["packages", "mpv", "stage"], "scripts.d/05-zlib.sh"),
@@ -1856,6 +1896,16 @@ class FullBuildTests(unittest.TestCase):
 
 
 class DistributionTests(unittest.TestCase):
+    @staticmethod
+    def source_fixture(pin, rev, arch, stamp):
+        pin.update(resolution_id="f" * 32, ffmpeg_commit=rev["ffmpeg_commit"])
+        for name, item in pin["packages"].items():
+            item.update(name=name, url=f"https://example.org/{name}", mirrors=[])
+        rev.update(resolution_id=pin["resolution_id"], source_arch=arch, source_stamp=stamp,
+                   repo_urls={k: v["url"] for k, v in pin["packages"].items()},
+                   source_receipts={k: dict(head=v["commit"], source=v["url"], attempts=1, submodules={})
+                                    for k, v in pin["packages"].items()})
+
     def test_upstream_versions_and_digests(self):
         import check_updates as updates
         self.assertEqual(updates.newest("ffmpeg", "n8.9", ["n8.10.1", "n9.0-rc1", "v99"]), "n8.10.1")
@@ -1910,12 +1960,13 @@ class DistributionTests(unittest.TestCase):
             for arch in full.ARCHES:
                 folder = root / arch
                 folder.mkdir()
+                self.source_fixture(pin, rev, arch, stamp)
                 (folder / "revisions.json").write_bytes(json.dumps(rev).encode())
                 sums = []
                 for product in full.PRODUCTS:
                     name = full.archive_name(product, arch, stamp)
                     path = folder / name
-                    files = ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe") if product == "ffmpeg" else ("mpv.exe", "mpv.com")
+                    files = ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe") if product == "ffmpeg" else ("mpv.exe", "mpv.com", "libmpv-2.dll")
                     report = dict(Package=product, Profile="full", License="gpl", RuntimeVerified=True,
                                   GccArch=f"clang-{arch}", FFmpegCommit=rev["ffmpeg_commit"],
                                   ManifestSha256=rev["manifest_sha256"], ToolchainDigest=rev["toolchain_digest"],
@@ -1924,7 +1975,14 @@ class DistributionTests(unittest.TestCase):
                                   HasWave3Parity=True, HasLibvmaf=True,
                                   X264BitDepthMultilib=True, CuratedShaders={"GlslCount": 25},
                                   SHA256={key: sha256_bytes(key.encode()) for key in files})
+                    report["WineSmoke"] = dict(Decoders=dict(V=["h264"], A=["aac"]))
+                    if product == "mpv":
+                        report["WineSmoke"]["Mpv"] = dict(MuJSPlayback=True, LuaAutoProfile=True, ClientInitialized=True)
+                        report["PlayerSuite"] = dict(DLL=files[-1], Features=sorted(full.PLAYER_FEATURES),
+                                                     SDK={k: sha256_bytes(k.encode()) for k in full.PLAYER_SDK})
                     with zipfile.ZipFile(path, "w") as archive:
+                        for rel in report.get("PlayerSuite", {}).get("SDK", {}):
+                            archive.writestr(rel, rel)
                         archive.write(folder / "revisions.json", "revisions.json")
                         archive.write(REPO_ROOT / "licenses/GPL-3.0.txt", "LICENSE.txt")
                         archive.writestr("THIRD_PARTY_LICENSES.md", arch)
@@ -1973,14 +2031,15 @@ class DistributionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "pinned-manifest").mkdir()
-            (root / "pinned-manifest/stable.json").write_text(json.dumps(pin))
             for arch in pgo.VALID_ARCHES:
                 folder = root / f"build-stable-{arch}"
                 folder.mkdir()
+                self.source_fixture(pin, rev, arch, "run-1")
                 (folder / "revisions.json").write_text(json.dumps(rev))
                 (folder / f"pgo-clang-{arch}.profdata").write_bytes(arch.encode("ascii"))
                 pgo.describe_profile(folder, arch, REPO_ROOT / "toolchain.lock.json")
-            with mock.patch("builtins.print"):
+            (root / "pinned-manifest/stable.json").write_text(json.dumps(pin))
+            with mock.patch.dict(os.environ, STAMP="run-1"), mock.patch("builtins.print"):
                 ci_pgo.assemble(root, root / "dist", lock, repo, builder, "stable")
             self.assertEqual(ci_pgo.verify(root / "dist", lock, repo)["status"], "verified")
             metadata = root / "dist/pgo-metadata.json"
@@ -2006,7 +2065,7 @@ class DistributionTests(unittest.TestCase):
             gh.assert_not_called()
             rev["license"] = "nonfree"
             (folder / "revisions.json").write_text(json.dumps(rev))
-            with self.assertRaisesRegex(ValueError, "training profile"):
+            with mock.patch.dict(os.environ, STAMP="run-1"), self.assertRaisesRegex(ValueError, "training profile"):
                 ci_pgo.assemble(root, root / "dist", lock, repo, builder, "stable")
 
     def test_pgo_targets_match_full_manifest(self):
@@ -2035,6 +2094,14 @@ class DistributionTests(unittest.TestCase):
         args = next(argv for label, _, argv in steps if "decode benchmark" in label)
         self.assertEqual(args.count("-i"), 4)
         self.assertEqual(len(steps), 18)
+        self.assertIn("pan=stereo|c0=c0|c1=0.5*c0", steps[0][2])
+        for token in ("zscale=1920:1080:filter=lanczos", "transfer=smpte2084", "primaries=2020",
+                      "format=yuv420p10le", "3840x2160", "hdr1080.mkv"):
+            self.assertIn(token, " ".join(steps[11][2]))
+        for index, bad in [(1, dict(channels=1, sample_rate="48000")), (12, dict(width=3840, height=2160))]:
+            with mock.patch.object(pgo_train, "run_wine", return_value=(0, json.dumps({"streams": [bad]}))) as run:
+                self.assertFalse(pgo_train.check_media(index, "wine", "probe", {}, Path(td), 20))
+                self.assertTrue(run.call_args.kwargs["env"]["LLVM_PROFILE_FILE"].startswith("check-"))
         for codec in ("libx264", "libx265", "libsvtav1", "libvpx-vp9", "libaom-av1", "librav1e", "libopus"):
             self.assertTrue(any(codec in argv for _, _, argv in steps), codec)
         for codec in ("libjxl", "ffv1"):

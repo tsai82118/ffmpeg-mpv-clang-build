@@ -14,6 +14,7 @@ case "$PKG_NAME" in
         # MinGW libc++ takes a wide character pointer, not a wstring overload.
         sed -i 's/Platform::filenameToUTF(filepath), mode/Platform::filenameToUTF(filepath).c_str(), mode/' \
             "$SRC_DIR/src/OpenColorIO/transforms/FileTransform.cpp"
+        record_source_patch
         cross_cmake -DOCIO_BUILD_APPS=OFF -DOCIO_BUILD_TESTS=OFF -DOCIO_BUILD_GPU_TESTS=OFF \
             -DOCIO_BUILD_PYTHON=OFF -DOCIO_INSTALL_EXT_PACKAGES=NONE -DOCIO_USE_SSE2=ON
         cat >> "$PREFIX/lib/pkgconfig/OpenColorIO.pc" <<'PC'

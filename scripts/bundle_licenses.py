@@ -25,7 +25,7 @@ CORE_NOTES_BY_PACKAGE: dict[str, list[tuple[str, str, str]]] = {
         ("Fraunhofer VVenC / VVdeC (libvvenc, libvvdec)", "BSD-3-Clause-Clear (no patent license)", "https://github.com/fraunhoferhhi/vvenc"),
     ],
     "mpv": [
-        ("mpv media player (mpv.exe, mpv.com)", "GPL-3.0-or-later (effective combined binary license)", "https://github.com/mpv-player/mpv"),
+        ("mpv media player and optional client SDK (mpv.exe, mpv.com, libmpv)", "GPL-3.0-or-later (effective combined binary license)", "https://github.com/mpv-player/mpv"),
         ("Bundled 25 curated GLSL shaders (GPLv3 §5 Aggregate)", "MIT / BSD-2-Clause / LGPL-3.0-or-later (retain upstream licenses; see LICENSES/shaders/)", "LICENSES/shaders/SHADER_LICENSES_MANIFEST.md"),
     ],
 }

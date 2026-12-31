@@ -67,6 +67,7 @@ case "$PKG_NAME" in
         # MinGW UCRT already supplies C99 snprintf. The MSVC fallback has external
         # inline linkage in C and leaves an undefined c99_snprintf at link time.
         sed -i '/^#ifdef _WIN32$/{N;s/#ifdef _WIN32\n#define snprintf c99_snprintf/#if defined(_WIN32) \&\& !defined(__MINGW32__)\n#define snprintf c99_snprintf/;P;D;}' include/cst_file.h
+        record_source_patch
         make -j "$JOBS" HOST_ONLY_DIRS=
         install -D -m 644 -t "$PREFIX/include/flite" include/*.h
         install -m 644 build/*/lib/*.a "$PREFIX/lib/"

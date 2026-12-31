@@ -113,7 +113,7 @@ mpv GLSL Shader 混合雙軌管理與本地 _RT 補丁工具 (PS 5.1 & PS 7.x �
        Ctrl+0              清空所有 GLSL Shader
        Ctrl+1              內顯輕量（CfL_Prediction_Lite + CAS-scaled）
        Ctrl+2              寫實超分 + 銳化（FSRCNNX 8-0-4-1 + CfL + SSimDownscaler_RT + adaptive-sharpen_RT）
-       Ctrl+3              動畫超分（Anime4K Mode A 成套鏈）
+       Ctrl+3              動畫超分（Anime4K Mode A + CfL Lite）
        Ctrl+4              高階神經網路（ArtCNN_C4F32 + CfL + SSimDownscaler_RT）
        Alt+g               [按住/放開] input_plus 暫時關閉/恢復 Shader 對比原圖
        Ctrl+Alt+Up / Down  input_plus 即時增減 adaptive-sharpen_RT 的 STR（+/-0.1）
@@ -1360,7 +1360,7 @@ if (-not $CheckOnly) {
     [void]$md.AppendLine("|---|---|---|")
     [void]$md.AppendLine("| **內顯 iGPU / 低功耗筆電** | AMD Radeon 780M / 680M、Intel Arc iGPU / UHD | ``Ctrl+1``：``CfL_Prediction_Lite`` + ``CAS-scaled``（日常極省電） |")
     [void]$md.AppendLine("| **寫實影片主力（強內顯 / 入門~中階獨顯）** | RTX 3050~4060、RX 6600~7600 | ``Ctrl+2``：``FSRCNNX_x2_8-0-4-1`` + ``CfL_Prediction`` + ``SSimDownscaler_RT`` + ``adaptive-sharpen_RT`` |")
-    [void]$md.AppendLine("| **2D 動畫專用** | 強內顯 ~ 中階獨顯 | ``Ctrl+3``：``Anime4K`` Mode A（Clamp + Restore_CNN_M + Upscale_CNN_x2_M + AutoDownscalePre） |")
+    [void]$md.AppendLine("| **2D 動畫專用** | 強內顯 ~ 中階獨顯 | ``Ctrl+3``：``Anime4K`` Mode A（Clamp + Restore_CNN_M + Upscale_CNN_x2_M + AutoDownscalePre + CfL Lite） |")
     [void]$md.AppendLine("| **高階神經網路** | RTX 3070 / 4070 / RX 7700 XT 以上 | ``Ctrl+4``：``ArtCNN_C4F32`` + ``CfL_Prediction`` + ``SSimDownscaler_RT`` |")
     [void]$md.AppendLine("")
     [void]$md.AppendLine("## 3. 已同步著色器明細")
@@ -1438,8 +1438,8 @@ Ctrl+1 no-osd change-list glsl-shaders set "~~/shaders/CfL/CfL_Prediction_Lite.g
 # Ctrl+2：寫實超分＋銳化（FSRCNNX_x2_8-0-4-1 + CfL_Prediction + SSimDownscaler_RT + adaptive-sharpen_RT）
 Ctrl+2 no-osd change-list glsl-shaders set "~~/shaders/FSRCNNX/FSRCNNX_x2_8-0-4-1.glsl;~~/shaders/CfL/CfL_Prediction.glsl;~~/shaders/SSim/SSimDownscaler_RT.glsl;~~/shaders/Adaptive_sharpen/adaptive-sharpen_RT.glsl"; show-text "Shader [2]: 寫實超分 + 銳化 (FSRCNNX + CfL + SSimDown + AdaptiveSharpen_RT)"
 
-# Ctrl+3：動畫超分（Anime4K Mode A 成套鏈）
-Ctrl+3 no-osd change-list glsl-shaders set "~~/shaders/Anime4K/Anime4K_Clamp_Highlights.glsl;~~/shaders/Anime4K/Anime4K_Restore_CNN_M.glsl;~~/shaders/Anime4K/Anime4K_Upscale_CNN_x2_M.glsl;~~/shaders/Anime4K/Anime4K_AutoDownscalePre_x2.glsl;~~/shaders/Anime4K/Anime4K_AutoDownscalePre_x4.glsl;~~/shaders/Anime4K/Anime4K_Upscale_CNN_x2_S.glsl"; show-text "Shader [3]: 動畫超分 (Anime4K CNN_M)"
+# Ctrl+3：動畫超分（Anime4K Mode A + CfL Lite）
+Ctrl+3 no-osd change-list glsl-shaders set "~~/shaders/Anime4K/Anime4K_Clamp_Highlights.glsl;~~/shaders/Anime4K/Anime4K_Restore_CNN_M.glsl;~~/shaders/Anime4K/Anime4K_Upscale_CNN_x2_M.glsl;~~/shaders/Anime4K/Anime4K_AutoDownscalePre_x2.glsl;~~/shaders/Anime4K/Anime4K_AutoDownscalePre_x4.glsl;~~/shaders/Anime4K/Anime4K_Upscale_CNN_x2_S.glsl;~~/shaders/CfL/CfL_Prediction_Lite.glsl"; show-text "Shader [3]: 動畫超分 (Anime4K CNN_M + CfL Lite)"
 
 # Ctrl+4：高階神經網路（ArtCNN_C4F32 + CfL_Prediction + SSimDownscaler_RT）
 Ctrl+4 no-osd change-list glsl-shaders set "~~/shaders/ArtCNN/ArtCNN_C4F32.glsl;~~/shaders/CfL/CfL_Prediction.glsl;~~/shaders/SSim/SSimDownscaler_RT.glsl"; show-text "Shader [4]: 高階神經網路 (ArtCNN_C4F32 + CfL + SSimDown)"
@@ -1459,6 +1459,9 @@ Ctrl+Alt+Left  repeatable script-message glsl-param add CAS-scaled Sharpness -0.
 # F2：開啟控制台預填原生 glsl-shader-opts 指令
 F2 script-message-to console type "change-list glsl-shader-opts append "
 '@
+    if ($SkipInputPlus -or -not (Test-Path -LiteralPath (Join-Path $scriptsDir 'input_plus.lua') -PathType Leaf)) {
+        $inputConf = $inputConf -replace '(?m)^(Alt\+g |Ctrl\+Alt\+(?:Up|Down|Left|Right) )', '# $1'
+    }
     Write-Utf8NoBomLf -Path (Join-Path $portableDir 'input-shaders.conf') -Text $inputConf
 }
 

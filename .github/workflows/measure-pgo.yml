@@ -91,7 +91,9 @@ jobs:
           retention-days: 1
 
   pair:
-    needs: seed
+    needs: [pin, seed]
+    env:
+      STAMP: ${{ needs.pin.outputs.stamp }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6

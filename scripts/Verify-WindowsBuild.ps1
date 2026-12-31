@@ -100,6 +100,7 @@ param(
     [ValidateSet('full', 'minimal')]
     [string]$Profile = 'full',
     [switch]$ExpectCuratedShaders,
+    [switch]$ExpectPlayerSuite,
     [switch]$NoMpv,
     [switch]$AllowNoCfg,
     [switch]$AllowNoLto,
@@ -690,6 +691,19 @@ function Invoke-BuildVerification {
     }
     if ($checkMpv) {
         $requiredBins += @('mpv.exe', 'mpv.com')
+        $clientDll = @(Get-ChildItem -LiteralPath $dir -File -Filter 'libmpv-*.dll')
+        if ($ExpectPlayerSuite -or $clientDll.Count) {
+            if ($clientDll.Count -ne 1 -or $clientDll[0].Name -notmatch '^libmpv-[0-9]+\.dll$') {
+                throw 'Expected a single versioned libmpv DLL.'
+            }
+            $requiredBins += $clientDll[0].Name
+            foreach ($sdk in 'lib/libmpv.dll.a', 'include/mpv/client.h', 'include/mpv/render.h',
+                'include/mpv/render_gl.h', 'include/mpv/render_d3d11.h', 'include/mpv/stream_cb.h') {
+                if (-not (Test-Path -LiteralPath (Join-Path $dir $sdk) -PathType Leaf)) {
+                    throw "Missing libmpv SDK file $sdk"
+                }
+            }
+        }
     }
     if ($requiredBins.Count -eq 0) {
         throw 'No executables selected to verify (-Package mpv with -NoMpv).'

@@ -15,7 +15,7 @@
 | **M0** | Repository scaffold (SHA-256 Git), standalone MIT toolchain builder (latest stable), **Host IR PGO + ThinLTO + BOLT + mimalloc** (3-job split workflow), dynamic latest-stable `sccache` (`.sha256` verified), GHCR container image, version-free `toolchain-latest` `.tar.zst` release, compliance/verification/PGO utilities, offline test suite | [Rolling toolchain](../../releases/tag/toolchain-latest) and GHCR, pinned by `toolchain.lock.json` |
 | **M1** | Clean-room Shell-stage build engine (`scripts.d/*.sh` + `packages/manifest.json`) with minimal `ffmpeg.exe` + `mpv.exe` passing dual-arch `GUARD_CF` verification | **Minimal verified on nightly and stable, both architectures** |
 | **M2** | Full codec/filter parity (Wave 1/1b/2/VMAF/Wave 3), 25 curated license-audited GLSL shaders, and declarative update watcher | [Full CI passed on nightly and stable, both architectures](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52501306838) |
-| **M3** | ThinLTO with tuned imports, target-side GPLv3 synthetic `lavfi` PGO, resource auto-tuning & cache hygiene | [Previous benchmark passed all 20 jobs](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52607235384). Expanded product PGO training is on hold. |
+| **M3** | ThinLTO with tuned imports, target-side GPLv3 synthetic `lavfi` PGO, resource auto-tuning & cache hygiene | [Previous benchmark passed all 20 jobs](https://github.com/tsai82118/ffmpeg-mpv-clang-build/actions/runs/52607235384). [Windows player proof of concept and isolated libvpx checks passed on both architectures](docs/m3-player.md). |
 
 ### M3 雙架構建置設定
 
@@ -25,7 +25,24 @@ FFmpeg、ffprobe、ffplay 和 mpv 在最終連結時採用 `-import-instr-limit=
 
 目標端 PGO 涵蓋 **14 個建置階段**，包括 SVT-AV1、libaom、libvpx、x265、x264、libjxl、libopus、libass、zimg、libsoxr、VMAF、libplacebo、FFmpeg 和 mpv。FFmpeg 內的 libavfilter、libavcodec、libswscale 和 libswresample 共用 FFmpeg 的來源版本。18 個合成案例涵蓋軟體編解碼、重度 CPU 濾鏡、ASS 繪製、縮放、音訊重取樣、探測及播放。每個案例都須成功並產生非空計數檔，才能合併該架構的資料。
 
-**M3 產品重訓仍暫緩，新配置尚待完整建置驗收。** 一般 CI 有相容的雙架構資料時會自動回用。缺少資料、超過有效期或只涵蓋舊版五個目標時，CI 保留上述 ThinLTO 設定，略過 PGO 且不自動重訓。手動指定不相容的 `--pgo-dir` 會報錯。[歷史實測報告](docs/m3-lto.md) 保留原先 15 組冷建置、30 個 ZIP 與同機編解碼量測，尚無新配置的效能或體積數據。
+**新版 M0 的完整產品 PGO 尚待驗收。** 一般 CI 有相容的雙架構資料時會自動回用。缺少資料、超過有效期或只涵蓋舊版五個目標時，CI 保留上述 ThinLTO 設定，略過 PGO 且不自動重訓。手動指定不相容的 `--pgo-dir` 會報錯。[歷史實測報告](docs/m3-lto.md) 保留原先 15 組冷建置、30 個 ZIP 與同機編解碼量測，尚無新配置的效能或體積數據。
+
+### Windows 播放器與來源驗證
+
+完整 GPL 配置在 FFmpeg 之後才安裝播放器專用依賴。mpv.exe 靜態連結 FFmpeg，另附可供其他程式嵌入的 libmpv DLL、MinGW 匯入庫和公開標頭。Windows 版啟用 Win32 threads、WASAPI、D3D11、Vulkan、OpenGL、ANGLE、VA-API Win32、CUDA 互通、SDL2、OpenAL、MuJS、LuaJIT、subrandr、VapourSynth、壓縮檔、CDDA、DVD-Audio、DVD 導覽與 Blu-ray。解碼器清單由本次 FFmpeg 提供，硬體加速仍取決於驅動與裝置。最小配置不需要這組附加庫。
+
+[著色器指南](packages/README-MPV-SHADERS.txt) 說明 25 個 GLSL 檔案的使用方式。預設不載入濾鏡。內顯先試 Ctrl+1，中階寫實影片試 Ctrl+2，動畫試 Ctrl+3，高階 GPU 試 Ctrl+4。Ctrl+0 可清空濾鏡。這些快捷鍵需自行載入範本，發行包不含 input_plus.lua，Alt+g 維持註解。授權檔與各別來源保留在 LICENSES/shaders。
+
+兩架構的 [mpv 概念驗證](docs/m3-player.md) 已通過。這次沿用同架構的既有 FFmpeg 靜態庫，驗證播放器、嵌入介面、腳本與 GPU 短片。新 M0 的 libvpx 已獨立通過 ThinLTO 和 PGO 插樁編譯。完整產品重訓及回用仍待另行驗收。
+
+| 階段 | 驗證內容 |
+|---|---|
+| A　保存來源 | 每輪解析建立獨立識別碼。stage 外保存實際 checkout、來源與重試次數，補丁前後分開記錄。清理前重驗工作版本、補丁及 gitlink。產品與訓練資料跨架構核對相同來源及補丁摘要。 |
+| B　核准鏡像 | dav1d、libvpx、MuJS 的候選必須與原站相同 ref 的完整提交一致。x264 只用 VideoLAN。暫時性失敗才重試，包含延遲下載的 checkout，同一 Git 套件共用 720 秒上限，最多三次嘗試。 |
+| C　官方 API | 原站 Git 暫時失敗時，對有明確分支或標籤且受支援的 GitLab、Gitiles、Codeberg 專案查詢原站 API。無法核實版本即停止。鏡像不決定版本。 |
+
+訓練第 1 項產生 48 kHz 雙聲道，第 12 項將合成畫面轉換成 10-bit BT.2020 PQ，保留 4K HEVC 並實際縮放至 1080p FFV1。ffprobe 分別檢查這三個檔案，檢查本身的計數不會加入訓練。
+
 
 ---
 

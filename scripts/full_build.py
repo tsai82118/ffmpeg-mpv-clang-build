@@ -4,11 +4,13 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 import shutil
 import zipfile
 
 from manifest_tool import GIT_SHA_RE, sha256_file
+from verify_build import PLAYER_FEATURES, PLAYER_SDK
 from release_revisions import check_archives, merge_revisions
 from target_policy import PGO_PACKAGES, THINLTO_IMPORT_FLAGS
 
@@ -31,6 +33,7 @@ def inspect_build(root, arch, stamp):
     check_archives({arch: sidecar})
     result = {}
     checksums = []
+    decoders = {}
     for product in PRODUCTS:
         name = archive_name(product, arch, stamp)
         path = root / name
@@ -47,7 +50,26 @@ def inspect_build(root, arch, stamp):
                 "LtoMode": "thin", "ThinLtoImportFlags": list(THINLTO_IMPORT_FLAGS),
             }.items():
                 require(report.get(key) == expected, f"{name}: mismatched {key}")
+            for kind in "VA":
+                names = report["WineSmoke"]["Decoders"][kind]
+                require(isinstance(names, list) and names and names == sorted(set(names)),
+                        f"{name}: invalid decoder inventory")
+                expected = decoders.setdefault(kind, names)
+                require(names == expected, f"{name}: {kind} decoder differences {sorted(set(names) ^ set(expected))}")
             binaries = ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe") if product == "ffmpeg" else ("mpv.exe", "mpv.com")
+            if product == "mpv":
+                suite = report.get("PlayerSuite") or {}
+                dll = suite.get("DLL", "")
+                require(re.fullmatch(r"libmpv-[0-9]+\.dll", dll) and
+                        PLAYER_FEATURES <= set(suite.get("Features", [])), "missing player suite")
+                runtime = report["WineSmoke"]["Mpv"]
+                require(all(runtime.get(k) is True for k in ("MuJSPlayback", "LuaAutoProfile", "ClientInitialized")),
+                        "missing JavaScript, Lua or libmpv runtime evidence")
+                binaries += (dll,)
+                require(set(suite["SDK"]) == set(PLAYER_SDK), "incomplete libmpv SDK")
+                for rel in PLAYER_SDK:
+                    require(hashlib.sha256(archive.read(rel)).hexdigest() == suite["SDK"][rel].lower(),
+                            f"altered SDK file: {rel}")
             require(set(report["SHA256"]) == set(binaries), f"{name}: unexpected binary inventory")
             profile = report["OptimizationProfile"]
             require(profile in ("default", "pgo"), f"{name}: training build")
@@ -78,7 +100,7 @@ def compare(root, pin, builder, stamp, publish):
     require(GIT_SHA_RE.fullmatch(builder), "invalid repository commit")
     require(pin["manifest_sha256"] == sha256_file(Path("packages/manifest.json")), "wrong manifest")
     paths = {arch: root / arch / "revisions.json" for arch in ARCHES}
-    merged = merge_revisions(paths, builder=builder, ffmpeg=pin["ffmpeg_commit"],
+    merged = merge_revisions(paths, builder=builder, ffmpeg=pin["ffmpeg_commit"], pin=pin, stamp=stamp,
                              digest=lock["image_digest"], manifest_sha256=pin["manifest_sha256"])
     require(merged["profile"] == "full" and merged["channel"] == pin["channel"], "wrong profile or channel")
     require(merged.get("license") == pin["license"] == "gpl", "wrong license")

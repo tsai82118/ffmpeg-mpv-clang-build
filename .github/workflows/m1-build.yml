@@ -134,7 +134,7 @@ jobs:
             x86-64) MATRIX_JSON='["x86-64"]' ;;
             *) echo "ERROR: Invalid archs: $INPUT_ARCHS" >&2; exit 2 ;;
           esac
-          STAMP="$(date -u +%Y%m%d-%H%M)"
+          STAMP="$(date -u +%Y%m%d-%H%M)-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -p /tmp/m1-pin
           python3 -u scripts/build_diagnostics.py run m1-resolve \
             python3 scripts/manifest_tool.py resolve-commits \
@@ -323,8 +323,14 @@ jobs:
           path: /tmp/dist
           pattern: m1-build-*
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: m1-pinned-manifest
+          path: /tmp/m1-pin
+
       - name: Verify cross-arch revisions and archive integrity
         env:
+          STAMP: ${{ needs.resolve.outputs.stamp }}
           MATRIX: ${{ needs.resolve.outputs.matrix }}
           GH_SHA: ${{ github.sha }}
           MANIFEST_SHA256: ${{ needs.resolve.outputs.manifest_sha256 }}
@@ -340,6 +346,7 @@ jobs:
           python3 -u scripts/build_diagnostics.py run verify-cross-arch \
             python3 scripts/release_revisions.py \
             --dist /tmp/dist \
+            --pin /tmp/m1-pin/pinned.json --stamp "$STAMP" \
             --matrix "$MATRIX" \
             --out /tmp/dist/revisions.json \
             --builder "$GH_SHA" \

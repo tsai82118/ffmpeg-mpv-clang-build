@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 from pathlib import Path
@@ -193,7 +194,8 @@ def build_training_steps(work_dir: Path, has_vmaf: bool) -> list[tuple[str, str,
                 "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30:duration=2.0",
                 "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.0",
                 "-map", "0:v", "-pix_fmt", "yuv420p", src_y4m,
-                "-map", "1:a", "-c:a", "pcm_s16le", src_wav,
+                "-map", "1:a", "-af", "pan=stereo|c0=c0|c1=0.5*c0",
+                "-ac", "2", "-c:a", "pcm_s16le", src_wav,
             ],
         ),
         (
@@ -306,10 +308,15 @@ def build_training_steps(work_dir: Path, has_vmaf: bool) -> list[tuple[str, str,
             [
                 "-y", "-hide_banner", "-loglevel", "error",
                 "-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=24:duration=1",
-                "-vf", "format=yuv420p10le",
-                "-c:v", "libx265", "-preset", "ultrafast", "-crf", "28",
+                "-filter_complex_threads", "2", "-filter_complex",
+                "[0:v]zscale=matrixin=709:primariesin=709:transferin=709:rangein=limited:"
+                "matrix=2020_ncl:primaries=2020:transfer=smpte2084:range=limited:npl=100,"
+                "format=yuv420p10le,split=2[uhd][src];"
+                "[src]zscale=1920:1080:filter=lanczos,format=yuv420p10le[hd]",
+                "-map", "[uhd]", "-c:v", "libx265", "-preset", "ultrafast", "-crf", "28",
                 "-x265-params", "log-level=error:pools=2",
                 out_4k_hevc,
+                "-map", "[hd]", "-c:v", "ffv1", "-threads:v", "2", "hdr1080.mkv",
             ],
         ),
         (
@@ -372,6 +379,30 @@ def build_training_steps(work_dir: Path, has_vmaf: bool) -> list[tuple[str, str,
         ),
     ])
     return steps
+
+
+def check_media(index, wine, probe, env, cwd, timeout):
+    """Keep validation counters separate from workload profiles."""
+    hdr = dict(pix_fmt="yuv420p10le", color_primaries="bt2020",
+               color_transfer="smpte2084", color_space="bt2020nc")
+    checks = {
+        1: {"src_audio.wav": dict(channels=2, sample_rate="48000")},
+        12: {"out_4k10.mkv": dict(hdr, width=3840, height=2160, codec_name="hevc"),
+             "hdr1080.mkv": dict(hdr, width=1920, height=1080, codec_name="ffv1")},
+    }
+    for name, expected in checks.get(index, {}).items():
+        args = ["-v", "error", "-show_entries", "stream=" + ",".join(expected), "-of", "json", name]
+        rc, output = run_wine(wine, probe, args, env=dict(env, LLVM_PROFILE_FILE="check-%p-%m.profraw"),
+                              cwd=cwd, timeout=timeout)
+        try:
+            stream, = json.loads(output)["streams"]
+            if rc or not all(stream.get(k) == v for k, v in expected.items()):
+                raise ValueError
+        except (ValueError, KeyError, TypeError, AttributeError):
+            print(f"[PGO-WARN] {name} stream verification failed, rc={rc}: {output[-400:]}")
+            return False
+        print(f"[PGO-CHECK] {name} {expected}")
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -456,6 +487,8 @@ def main(argv: list[str] | None = None) -> int:
                     dt = time.monotonic() - t0
                     if rc == 0 and any(p.is_file() and p.stat().st_size
                                        for p in args.raw_dir.glob(f"{prefix}*.profraw")):
+                        if not check_media(index, wine_bin, args.bin_dir / "ffprobe.exe", env, work_dir, step_timeout):
+                            return 1
                         passed += 1
                         print(f"  [PGO-OK]   {label} ({dt:.1f}s)")
                     elif rc == 0:

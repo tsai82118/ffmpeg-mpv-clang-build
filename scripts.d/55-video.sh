@@ -19,6 +19,7 @@ case "$PKG_NAME" in
         sed -i -e 's/-mpreferred-stack-boundary=6/-mpreferred-stack-boundary=4/g' \
             -e 's/-mstack-alignment=64/-mstack-alignment=16/g' \
             -e 's/^\([[:space:]]*stack_alignment=\)64$/\116/' "$SRC_DIR/configure"
+        record_source_patch
         cd "$BUILD_DIR"
         # PREALLOC_END writes several typed pointers via uint8_t **.
         # Pointer TBAA can otherwise leave the original offsets in those fields.
@@ -47,6 +48,7 @@ case "$PKG_NAME" in
         # Select the SRWLOCK / CONDITION_VARIABLE branch of aom_pthread.h.
         sed -i '/^set(HAVE_PTHREAD_H /c\set(HAVE_PTHREAD_H 0)' \
             "$SRC_DIR/cmake/aom_configure.cmake"
+        record_source_patch
         cross_configure -DENABLE_DOCS=OFF -DENABLE_EXAMPLES=OFF -DENABLE_TESTS=OFF -DENABLE_TOOLS=OFF
         check_win32_threads "$BUILD_DIR/config/aom_config.h"
         cmake --build "$BUILD_DIR" -j "$JOBS"
@@ -58,6 +60,14 @@ case "$PKG_NAME" in
         # probes intact and avoid adding -lpthread to the static .pc file.
         sed -i 's/check_header pthread\.h /false /' \
             "$SRC_DIR/configure" "$SRC_DIR/build/make/configure.sh"
+        # The native SRWLOCK trylock uses EBUSY without including its CRT header
+        # on some releases. Leave revisions that already include it untouched.
+        thread_header="$SRC_DIR/vpx_util/vpx_pthread.h"
+        if grep -qw EBUSY "$thread_header" && ! grep -Eq '^#include[[:space:]]+<errno\.h>' "$thread_header"; then
+            sed -i '/^#if defined(_WIN32) && !HAVE_PTHREAD_H$/a #include <errno.h>' "$thread_header"
+            grep -q '^#include <errno.h>' "$thread_header"
+        fi
+        record_source_patch
         cd "$BUILD_DIR"
         CONF=1 CROSS="$TARGET_ARCH-" CC="$TARGET_ARCH-clang" CXX="$TARGET_ARCH-clang++" \
             "$SRC_DIR/configure" --target=x86_64-win64-gcc --prefix="$PREFIX" --as=nasm \
@@ -98,6 +108,7 @@ case "$PKG_NAME" in
             esac
             sed -i "1i add_compile_options($features)" "$dir/CMakeLists.txt"
         done
+        record_source_patch
         cross_cmake -DBUILD_APPS=OFF -DJPEGXS_LTO=OFF
         ;;
     kvazaar)

@@ -50,7 +50,7 @@ FEATURES=(--enable-schannel --disable-opencl)
 if [[ "$PROFILE" == full ]]; then
     if ! grep -q -- '--enable-libvvdec' "$SRC_DIR/configure"; then
         git -C "$SRC_DIR" apply --check "$WORK_DIR/vvdec.patch"
-        git -C "$SRC_DIR" apply "$WORK_DIR/vvdec.patch"
+        git -C "$SRC_DIR" apply --intent-to-add "$WORK_DIR/vvdec.patch"
     fi
     # The tagged C API takes the lens and focal length at correction time.
     if grep -q 'lf_modifier_create(lensfun->lens,' "$SRC_DIR/libavfilter/vf_lensfun.c" &&
@@ -84,6 +84,7 @@ if [[ "$PROFILE" == full ]]; then
     )
 fi
 
+record_source_patch
 if ! CONF="$probe" "$SRC_DIR/configure" \
     --prefix="$PREFIX" \
     --arch=x86_64 \

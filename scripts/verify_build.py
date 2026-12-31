@@ -390,6 +390,47 @@ def resolve_stage_dir(
     raise ValueError(f"Verification target must be a directory or .zip file: {raw_target}")
 
 
+PLAYER_FEATURES = frozenset("""
+    amf caca cdda cplugins cuda-hwaccel cuda-interop d3d-hwaccel d3d11 d3d9-hwaccel direct3d
+    dvda dvdnav egl-angle egl-angle-win32 ffmpeg ffnvcodec gl gl-dxinterop gl-dxinterop-d3d9
+    gl-win32 gpl iconv javascript jpeg lcms2 libarchive libass libavdevice libbluray libcurl
+    libplacebo luajit openal rubberband sdl2-audio sdl2-gamepad sdl2-video shaderc sixel
+    spirv-cross subrandr uchardet vaapi vaapi-win32 vapoursynth vulkan wasapi win32-desktop
+    win32-smtc win32-threads zimg zlib
+""".split())
+PLAYER_SDK = ("lib/libmpv.dll.a", "include/mpv/client.h", "include/mpv/render.h",
+              "include/mpv/render_gl.h", "include/mpv/render_d3d11.h", "include/mpv/stream_cb.h")
+
+
+def player_suite(stage: Path) -> dict:
+    dlls = [f for f in stage.glob("libmpv-*.dll") if re.fullmatch(r"libmpv-[0-9]+\.dll", f.name)]
+    if len(dlls) != 1:
+        raise ValueError("Expected one versioned libmpv DLL")
+    for rel in PLAYER_SDK:
+        if not (stage / rel).is_file() or not (stage / rel).stat().st_size:
+            raise ValueError(f"Incomplete libmpv SDK: {rel}")
+    # mpv embeds the Meson feature list in its verbose startup message.
+    match = re.search(rb"List of enabled features: ([a-z0-9_ .+-]+)", (stage / "mpv.exe").read_bytes())
+    features = set(match[1].decode().split()) if match else set()
+    missing = PLAYER_FEATURES - features
+    if missing:
+        raise ValueError(f"Missing mpv features: {sorted(missing)}")
+    if features.intersection({"alsa", "wayland", "x11", "drm", "pipewire", "dvbin"}):
+        raise ValueError("Non-Windows backend in Windows player")
+    print(f"  [PLAYER OK] {len(features)} features, {dlls[0].name} and public SDK")
+    return dict(DLL=dlls[0].name, Features=sorted(features),
+                SDK={rel: sha256_file(stage / rel) for rel in PLAYER_SDK})
+
+
+def decoder_names(lines, kind, *, player=False):
+    """Compare decoder IDs, excluding the FFmpeg flag legend and codec aliases."""
+    pattern = r"^\s+(\S+).*? - " if player else rf"^\s+{kind}[A-Z.]{{5}}\s+(\S+)"
+    names = {m[1] for line in lines if (m := re.match(pattern, line)) and m[1] != "="}
+    if not names:
+        raise ValueError(f"No {kind} decoder registrations found")
+    return sorted(names)
+
+
 def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
     wine_bin = shutil.which("wine64") or shutil.which("wine")
     if not wine_bin:
@@ -439,6 +480,7 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
         versions: dict[str, str] = {}
         compiler_info = ""
         smoke_results: dict[str, str] = {}
+        decoders = {}
         if check_ffmpeg:
             # 1. Version match across ffmpeg / ffprobe / ffplay
             for tool in ("ffmpeg", "ffprobe", "ffplay"):
@@ -527,6 +569,8 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
             # 3. Registrations
             enc_lines   = (run_exe("ffmpeg.exe", ["-hide_banner", "-encoders"]).stdout).splitlines()
             dec_lines   = (run_exe("ffmpeg.exe", ["-hide_banner", "-decoders"]).stdout).splitlines()
+            if args.expect_player_suite:
+                decoders = {kind: decoder_names(dec_lines, kind) for kind in "VA"}
             flt_lines   = (run_exe("ffmpeg.exe", ["-hide_banner", "-filters"]).stdout).splitlines()
             mux_lines   = (run_exe("ffmpeg.exe", ["-hide_banner", "-muxers"]).stdout).splitlines() if (args.profile == "full" and args.expect_wave3) else []
             dev_lines   = (run_exe("ffmpeg.exe", ["-hide_banner", "-devices"]).stdout).splitlines() if (args.profile == "full" and args.expect_wave3) else []
@@ -690,7 +734,45 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
             mhw = run_exe("mpv.com", ["--no-config", "--hwdec=help"], timeout=60)
             if mhw.returncode != 0 or not re.search(r"\bd3d11va\b", mhw.stdout) or not re.search(r"\bvulkan\b", mhw.stdout):
                 raise RuntimeError("Wine mpv.com lacks d3d11va or vulkan hwdec support.")
+            if args.expect_player_suite:
+                for kind in "VA":
+                    listing = run_exe("mpv.com", ["--no-config", f"--{kind.lower()}d=help"])
+                    if listing.returncode:
+                        raise RuntimeError(f"Unable to list mpv {kind} decoders")
+                    names = decoder_names(listing.stdout.splitlines(), kind, player=True)
+                    if names != decoders.setdefault(kind, names):
+                        raise RuntimeError(f"Combined build has inconsistent {kind} decoders")
+                    print(f"  [MPV DECODERS] {kind}={len(names)}")
+                # Exercise a real condition so the automatic Lua hook stays active.
+                (smoke_dir / "conditional.conf").write_text(
+                    "[check]\nprofile-cond=true\nvolume=37\n", encoding="ascii")
+                (smoke_dir / "check.lua").write_text(
+                    'mp.register_event("file-loaded", function()\n'
+                    '  if mp.get_property_number("volume") == 37 then mp.msg.info("player-lua-ok") end\n'
+                    'end)\n', encoding="ascii")
+                (smoke_dir / "check.js").write_text('mp.msg.info("player-mujs-ok");\n', encoding="ascii")
+                playback = run_exe("mpv.com", [
+                    "--no-config", "--load-scripts=no", "--include=conditional.conf",
+                    "--script=check.js", "--script=check.lua", "--ao=null", "--vo=null",
+                    "--frames=2", "av://lavfi:testsrc2=d=1"])
+                output = playback.stdout + playback.stderr
+                if playback.returncode or not all(marker in output for marker in
+                                                  ("player-mujs-ok", "player-lua-ok", "VO: [null]")):
+                    raise RuntimeError(f"MuJS/Lua playback failed: {output[-500:]}")
+                print("  [SCRIPTS OK] MuJS, Lua conditional profile and null video output")
+                if args.libmpv_probe:
+                    dll, = stage_dir.glob("libmpv-*.dll")
+                    shutil.copyfile(dll, smoke_dir / dll.name)
+                    probe = smoke_dir / "mpv-client-smoke.exe"
+                    shutil.copyfile(args.libmpv_probe, probe)
+                    client = run_exe(str(probe.resolve()), [])
+                    if client.returncode or not re.search(r"libmpv API \d+\.\d+ OK", client.stdout):
+                        raise RuntimeError(f"libmpv initialization failed: {client.returncode} {client.stderr[-500:]}")
+                    print(f"  [CLIENT OK] {client.stdout.strip()}")
             mpv_info = {
+                "MuJSPlayback": args.expect_player_suite,
+                "LuaAutoProfile": args.expect_player_suite,
+                "ClientInitialized": bool(args.expect_player_suite and args.libmpv_probe),
                 "Verified": True,
                 "Version": next(
                     (ln.strip() for ln in mv.stdout.splitlines() if ln.strip().startswith("mpv ")),
@@ -708,6 +790,7 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
             "Compiler": compiler_info,
             "Versions": versions,
             "SmokeTests": smoke_results,
+            "Decoders": decoders,
             "Mpv": mpv_info,
         }
 
@@ -721,6 +804,8 @@ def main() -> int:
     parser.add_argument("--license", choices=["gpl", "nonfree"], default="gpl", help="Expected license tier (default: gpl)")
     parser.add_argument("--package", choices=["combined", "ffmpeg", "mpv"], default="combined", help="Archive scope (default: combined)")
     parser.add_argument("--profile", choices=["full", "minimal"], default="full", help="Verification feature profile (default: full)")
+    parser.add_argument("--expect-player-suite", action="store_true", help="Require Windows mpv features and libmpv SDK")
+    parser.add_argument("--libmpv-probe", type=Path, help="Local cross-built client for the Wine SDK smoke test")
     parser.add_argument("--expect-curated-shaders", action="store_true", help="Verify 25 curated license-audited shaders, clean mpv.conf, and LICENSES/shaders/")
     parser.add_argument("--no-mpv", action="store_true", help="Do not require mpv.exe / mpv.com")
     parser.add_argument("--allow-no-cfg", action="store_true", help="Do not require GUARD_CF and validated Load Config metadata")
@@ -761,11 +846,15 @@ def main() -> int:
         stage_dir, source_type, tmp_ctx = resolve_stage_dir(raw_target, package=args.package)
         print(f"==> Verifying build at {stage_dir} (source={source_type})")
 
+        suite = None
         required_files: list[str] = []
         if args.package in ("combined", "ffmpeg"):
             required_files.extend(["ffmpeg.exe", "ffprobe.exe", "ffplay.exe"])
         if args.package in ("combined", "mpv") and not args.no_mpv:
             required_files.extend(["mpv.exe", "mpv.com"])
+            if args.expect_player_suite or any(stage_dir.glob("libmpv-*.dll")):
+                suite = player_suite(stage_dir)
+                required_files.append(suite["DLL"])
         if not required_files:
             raise ValueError("No executables selected to verify (--package mpv with --no-mpv).")
 
@@ -991,6 +1080,7 @@ def main() -> int:
                 "HasWave3Parity": bool(args.expect_wave3) if (args.package in ("combined", "ffmpeg") and args.profile == "full") else None,
                 "X264BitDepthMultilib": x264_multilib_ok,
                 "CuratedShaders": shaders_info,
+                "PlayerSuite": suite,
                 "RuntimeVerified": bool(wine_res.get("Verified")),
                 "SHA256": hashes,
                 "PE": pe_report,

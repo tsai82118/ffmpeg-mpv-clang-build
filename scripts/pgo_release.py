@@ -230,6 +230,8 @@ def _validate_upstream_commits(raw: object) -> dict[str, str]:
 
 def assemble_pgo_release(
     *,
+    pin: dict,
+    stamp: str,
     in_dir: Path,
     out_dir: Path,
     repository: str,
@@ -353,7 +355,7 @@ def assemble_pgo_release(
     assert baseline_commits is not None
     revision_paths = {arch: entry["src_path"].parent / "revisions.json" for arch, entry in validated.items()}
     revisions = merge_revisions(
-        revision_paths,
+        revision_paths, pin=pin, stamp=stamp,
         builder=builder_commit,
         ffmpeg=baseline_commits["ffmpeg"],
         digest=toolchain_digest,
@@ -569,6 +571,8 @@ def main(argv: list[str] | None = None) -> int:
     p_decide.add_argument("--json-out", required=True, type=Path)
 
     p_assemble = sub.add_parser("assemble", help="Assemble per-arch .profdata descriptors into release stage")
+    p_assemble.add_argument("--pin", required=True, type=Path)
+    p_assemble.add_argument("--stamp", required=True)
     p_assemble.add_argument("--in-dir", required=True, type=Path)
     p_assemble.add_argument("--out-dir", required=True, type=Path)
     p_assemble.add_argument("--repository", required=True)
@@ -609,6 +613,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "assemble":
             rc, summary = assemble_pgo_release(
+                pin=json.loads(args.pin.read_bytes()), stamp=args.stamp,
                 in_dir=args.in_dir,
                 out_dir=args.out_dir,
                 repository=args.repository,

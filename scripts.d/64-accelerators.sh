@@ -23,6 +23,7 @@ case "$PKG_NAME" in
         SRC_DIR="$SRC_DIR/libvmaf"
         # A global libsvm swap overload collides with libc++ via argument-dependent lookup.
         sed -i 's/^template <class T> static inline void swap(T\& x, T\& y) { T t=x; x=y; y=t; }$/using std::swap;/' "$SRC_DIR/src/svm.cpp"
+        record_source_patch
         cross_meson -Denable_tests=false -Denable_docs=false -Denable_tools=false \
             -Dbuilt_in_models=true -Denable_float=true
         ;;

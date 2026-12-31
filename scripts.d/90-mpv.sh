@@ -86,18 +86,31 @@ else:
 path.write_text(text[:exec_start] + new_block + text[block_end + 1 :], encoding="utf-8", newline="\n")
 print(f"[mpv] Injected -Wl,-u,_load_config_used and -lmingwex into mpv.com link_args in {path}")
 PY_MPV_COM_CFG
+# Some dvdread headers define ASV_MAX_NR while retaining the scalar ASV
+# offsets. Select mpv's matching implementation by the installed member.
+if [[ "$PROFILE" == full ]] && grep -qw p_vobs_ea "$PREFIX/include/dvdread/ifo_types.h"; then
+    sed -i '/^#if DVDREAD_VERSION .*defined(ASV_MAX_NR)/c\#if 0 /* scalar ASV offsets */' \
+        "$SRC_DIR/stream/stream_dvda.c"
+fi
+record_source_patch
 
 extras=disabled
-if [[ "$PROFILE" == full ]]; then extras=enabled; fi
+library=static
+client=false
+if [[ "$PROFILE" == full ]]; then
+    extras=enabled
+    library=shared
+    client=true
+fi
 if ! meson setup "$BUILD_DIR" "$SRC_DIR" \
     --cross-file "$MESON_CROSS_FILE" \
     --prefix="$PREFIX" \
     --buildtype=release \
-    --default-library=static \
+    --default-library="$library" --wrap-mode=nofallback \
     --prefer-static \
     -Dgpl=true \
     -Dcplayer=true \
-    -Dlibmpv=false \
+    -Dlibmpv="$client" \
     -Dc_link_args="-L${PREFIX}/lib -liconv -lc++ -lc++abi -Wl,--guard-cf" \
     -Dcpp_link_args="-L${PREFIX}/lib -liconv -lc++ -lc++abi -Wl,--guard-cf" \
     -Dzlib=enabled \
@@ -109,21 +122,28 @@ if ! meson setup "$BUILD_DIR" "$SRC_DIR" \
     -Dd3d11=enabled \
     -Dlcms2=enabled \
     -Dwin32-smtc=enabled \
-    -Djavascript=disabled \
-    -Dlibarchive=disabled \
-    -Duchardet=disabled \
-    -Dsixel=disabled \
-    -Dsubrandr=disabled \
+    -Dwin32-threads=enabled -Dwasapi=enabled \
+    -Djavascript="$extras" -Dcplugins="$extras" \
+    -Dlibarchive="$extras" -Dlibavdevice="$extras" \
+    -Duchardet="$extras" -Djpeg="$extras" \
+    -Dsixel="$extras" -Dcaca="$extras" \
+    -Dsubrandr="$extras" -Dopenal="$extras" \
+    -Dvaapi="$extras" -Dvaapi-win32="$extras" \
+    -Dcuda-hwaccel="$extras" -Dcuda-interop="$extras" \
+    -Damf="$extras" -Dd3d-hwaccel=enabled -Dd3d9-hwaccel="$extras" \
+    -Ddirect3d="$extras" -Dgl-win32="$extras" \
+    -Dgl-dxinterop="$extras" -Dgl-dxinterop-d3d9="$extras" \
+    -Degl-angle="$extras" -Degl-angle-win32="$extras" \
     -Dvapoursynth="$extras" \
-    -Drubberband=disabled \
-    -Ddvdnav=disabled \
-    -Dcdda=disabled \
-    -Dlibbluray=disabled \
+    -Drubberband="$extras" \
+    -Ddvdnav="$extras" -Ddvda="$extras" \
+    -Dcdda="$extras" \
+    -Dlibbluray="$extras" \
     -Dlibcurl="$extras" \
     -Dzimg="$extras" \
-    -Dsdl2-audio=disabled \
-    -Dsdl2-video=disabled \
-    -Dsdl2-gamepad=disabled \
+    -Dsdl2-audio="$extras" \
+    -Dsdl2-video="$extras" \
+    -Dsdl2-gamepad="$extras" \
     -Dmanpage-build=disabled \
     -Dhtml-build=disabled \
     -Dpdf-build=disabled \
@@ -143,6 +163,16 @@ for bin in mpv.exe mpv.com; do
     fi
     cp -f "$BUILD_DIR/$bin" "$STAGE_MPV/$bin"
 done
+
+if [[ "$PROFILE" == full ]]; then
+    # mpv.exe consumes the objects directly. Only the embedding SDK needs the DLL.
+    mkdir -p "$STAGE_MPV/include/mpv" "$STAGE_MPV/lib"
+    install -m 644 "$SRC_DIR"/include/mpv/*.h "$STAGE_MPV/include/mpv/"
+    install -m 644 "$BUILD_DIR"/libmpv-*.dll "$STAGE_MPV/"
+    install -m 644 "$BUILD_DIR"/libmpv.dll.a "$STAGE_MPV/lib/"
+    CI_PGO_CLANG_FLAGS= "$TARGET_ARCH-clang" -I"$STAGE_MPV/include" \
+        "$SCRIPT_DIR/mpv-client-smoke.c" "$STAGE_MPV/lib/libmpv.dll.a" -o "$WORK_DIR/mpv-client-smoke.exe"
+fi
 
 cat > "$STAGE_MPV/portable_config/mpv.conf" <<'MPV_CONF'
 # Clean default portable configuration (no shaders enabled).

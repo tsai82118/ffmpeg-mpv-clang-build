@@ -10,11 +10,17 @@ import re
 from typing import Any
 import zipfile
 
+if __package__:
+    from .source_evidence import entries, check_receipt
+else:
+    from source_evidence import entries, check_receipt
+
 
 GIT_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 
 
-def merge_revisions(paths: dict[str, Path], *, builder: str, ffmpeg: str, digest: str, manifest_sha256: str = "") -> dict[str, Any]:
+def merge_revisions(paths: dict[str, Path], *, builder: str, ffmpeg: str, digest: str,
+                    pin: dict, stamp: str, manifest_sha256: str = "") -> dict[str, Any]:
     if not paths or set(paths) - {"x86-64", "x86-64-v3"}:
         raise ValueError(f"Invalid revision matrix: {sorted(paths)}")
     expected = {"repo_sha": builder, "ffmpeg_commit": ffmpeg, "toolchain_digest": digest}
@@ -23,6 +29,10 @@ def merge_revisions(paths: dict[str, Path], *, builder: str, ffmpeg: str, digest
             raise ValueError(f"Invalid manifest_sha256: {manifest_sha256!r}")
         expected["manifest_sha256"] = manifest_sha256
     common = None
+    sources = {e["name"]: e for package in pin["packages"].values() for e in entries(package)}
+    receipts = {}
+    if not stamp or not re.fullmatch(r"[a-f0-9]{32}", pin.get("resolution_id", "")):
+        raise ValueError("Missing build stamp or resolution ID")
     heads = {}
     timestamps = {}
     for arch, path in sorted(paths.items()):
@@ -36,6 +46,16 @@ def merge_revisions(paths: dict[str, Path], *, builder: str, ffmpeg: str, digest
                 raise ValueError(f"{arch}: {field} mismatch in {path}")
         revisions = data.get("revisions")
         upstream = data.get("upstream_commits")
+        received = data.pop("source_receipts", {})
+        if (data.pop("source_arch", None) != arch or data.get("source_stamp") != stamp
+                or data.get("resolution_id") != pin["resolution_id"] or set(received) != set(sources)
+                or upstream != {n: e["commit"] for n, e in sources.items()}
+                or data.get("repo_urls") != {n: e.get("repo", e.get("url")) for n, e in sources.items()}):
+            raise ValueError(f"{arch}: missing, stale or inconsistent source evidence")
+        for name, item in sources.items():
+            check_receipt(item, received[name])
+        receipts[arch] = received
+        data["source_gitlinks"] = {n: r["submodules"] for n, r in received.items() if r["submodules"]}
         if not isinstance(revisions, dict) or not isinstance(upstream, dict) or (
             revisions.keys() != upstream.keys() or upstream.get("ffmpeg") != ffmpeg
         ):
@@ -65,7 +85,7 @@ def merge_revisions(paths: dict[str, Path], *, builder: str, ffmpeg: str, digest
             raise ValueError(f"{arch}: cross-arch revision mismatch in {fields}, packages={packages}")
     assert common is not None
     return {**common, "saved_utc": max(timestamps.values()), "saved_utc_by_arch": timestamps,
-            "patched_heads_by_arch": heads}
+            "patched_heads_by_arch": heads, "source_receipts_by_arch": receipts}
 
 
 def check_archives(paths: dict[str, Path]) -> None:
@@ -88,6 +108,8 @@ def main() -> None:
     parser.add_argument("--matrix", type=json.loads, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--builder", required=True)
+    parser.add_argument("--pin", type=Path, required=True)
+    parser.add_argument("--stamp", required=True)
     parser.add_argument("--manifest-sha256", default="")
     parser.add_argument("--ffmpeg", required=True)
     parser.add_argument("--digest", required=True)
@@ -100,6 +122,7 @@ def main() -> None:
     result = merge_revisions(
         paths,
         builder=args.builder,
+        pin=json.loads(args.pin.read_bytes()), stamp=args.stamp,
         ffmpeg=args.ffmpeg,
         digest=args.digest,
         manifest_sha256=args.manifest_sha256,

@@ -11,6 +11,7 @@ if pc.is_file():
     lines = [ln for ln in pc.read_text(encoding="utf-8", errors="replace").splitlines() if not ln.startswith("Libs.private")]
     pc.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 PY_PC
+record_source_patch
 
 # build-engine.sh exports TARGET_ARCH as the MinGW triplet, whereas LuaJIT's
 # src/Makefile treats TARGET_ARCH as extra compiler flags and appends via +=.

@@ -59,7 +59,7 @@ def assemble(dist, out, lock, repo, builder, channel):
                 "incorrect training sources")
         require((folder / f"pgo-arch-{arch}.json").is_file(), "missing architecture")
     rc, summary = pgo.assemble_pgo_release(
-        in_dir=dist, out_dir=out, repository=repo, clang_version=lock["clang_version"],
+        pin=pin, stamp=os.environ["STAMP"], in_dir=dist, out_dir=out, repository=repo, clang_version=lock["clang_version"],
         toolchain_digest=lock["image_digest"], manifest_sha256=digest, builder_commit=builder,
         date_tag=now.strftime("%Y%m%d"), built_utc=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
     )

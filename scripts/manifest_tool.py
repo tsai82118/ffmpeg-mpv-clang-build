@@ -10,7 +10,6 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
-import subprocess
 import sys
 import tarfile
 import tempfile
@@ -18,9 +17,12 @@ import time
 from typing import Any
 import urllib.error
 import urllib.request
+import uuid
 
+import source_git as sg
+import source_evidence as evidence
+from source_git import ManifestError, SHA as GIT_SHA_RE, git as _run_git
 
-GIT_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 PKG_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -33,10 +35,6 @@ FORBIDDEN_LICENSE_TOKENS = (
     "CC-NC",
     "UNLICENSED",
 )
-
-
-class ManifestError(RuntimeError):
-    """Raised when a manifest, pin, license rule, or fetch check fails."""
 
 
 def sha256_file(path: Path) -> str:
@@ -200,7 +198,11 @@ def validate_manifest(
             "extra_repos": [],
         }
         if source_type == "git":
-            repo = validate_https_url(str(pkg.get("repo", "")), f"package {name} repo")
+            repo = sg.repo_url(pkg.get("repo"))
+            entry.update(sg.policy(dict(pkg, name=name)))
+            entry["source_patch"] = pkg.get("source_patch", False)
+            if not isinstance(entry["source_patch"], bool):
+                raise ManifestError(f"{name}: source_patch must be boolean")
             ref = str(pkg.get("ref", ""))
             ch_cfg = channel_overrides.get(name)
             if isinstance(ch_cfg, dict) and ch_cfg.get("ref"):
@@ -210,6 +212,8 @@ def validate_manifest(
             if name == "mpv" and mpv_ref:
                 ref = mpv_ref
             validate_git_ref(ref, f"package {name} ref")
+            if ref != pkg.get("ref"):
+                entry["ref_kind"] = "auto"
             entry["repo"] = repo
             entry["ref"] = ref
         elif source_type == "tarball":
@@ -237,7 +241,7 @@ def validate_manifest(
             if not PKG_NAME_RE.fullmatch(ename):
                 raise ManifestError(f"Package {name!r} has invalid extra_repo name: {ename!r}")
             subdir = _check_safe_subdir(str(extra.get("subdir", "")), f"extra_repo {ename} subdir")
-            erepo = validate_https_url(str(extra.get("repo", "")), f"extra_repo {ename} repo")
+            erepo = sg.repo_url(extra.get("repo"))
             eref = validate_git_ref(str(extra.get("ref", "")), f"extra_repo {ename} ref")
             elic = str(extra.get("license", ""))
             check_license_policy(ename, elic, nonfree_only=False, license_mode=license_mode)
@@ -246,6 +250,7 @@ def validate_manifest(
                     "name": ename,
                     "subdir": subdir,
                     "repo": erepo,
+                    **sg.policy(extra),
                     "ref": eref,
                     "license": elic,
                 }
@@ -266,63 +271,8 @@ def validate_manifest(
     return resolved_packages, manifest_sha, list(order)
 
 
-def _run_git(args: list[str], *, cwd: Path | None = None, timeout: int = 120) -> str:
-    env = {
-        **{k: v for k, v in __import__("os").environ.items() if k != "GIT_DIR"},
-        "GIT_TERMINAL_PROMPT": "0",
-        "GIT_HTTP_LOW_SPEED_LIMIT": "1",
-        "GIT_HTTP_LOW_SPEED_TIME": "45",
-    }
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
-    if proc.returncode != 0:
-        raise ManifestError(f"git {' '.join(args)} failed ({proc.returncode}): {(proc.stderr or proc.stdout).strip()}")
-    return proc.stdout
-
-
 def parse_ls_remote_commit(ls_output: str, ref: str) -> str:
-    """Resolve an exact full commit SHA from git ls-remote output, peeling annotated tags."""
-    candidates: dict[str, str] = {}
-    for raw in ls_output.splitlines():
-        parts = raw.split()
-        if len(parts) != 2:
-            continue
-        sha, full_ref = parts[0].lower(), parts[1]
-        if GIT_SHA_RE.fullmatch(sha):
-            candidates[full_ref] = sha
-    for key in (
-        f"refs/tags/{ref}^{{}}",
-        f"refs/tags/{ref}",
-        f"refs/heads/{ref}",
-        ref,
-    ):
-        if key in candidates:
-            return candidates[key]
-    raise ManifestError(f"Could not resolve ref {ref!r} from ls-remote output.")
-
-
-def resolve_remote_commit(repo_url: str, ref: str, retries: int = 3) -> str:
-    if GIT_SHA_RE.fullmatch(ref):
-        return ref.lower()
-    last_err: Exception | None = None
-    for attempt in range(1, retries + 1):
-        try:
-            out = _run_git(
-                ["ls-remote", repo_url, f"refs/tags/{ref}", f"refs/tags/{ref}^{{}}", f"refs/heads/{ref}", ref],
-                timeout=90,
-            )
-            return parse_ls_remote_commit(out, ref)
-        except (ManifestError, subprocess.TimeoutExpired) as exc:
-            last_err = exc
-            if attempt < retries:
-                time.sleep(attempt * 2)
-    raise ManifestError(f"Failed to resolve {repo_url} @ {ref} after {retries} attempts: {last_err}")
+    return sg.parse_refs(ls_output, ref)[1]
 
 
 def cmd_validate(args: argparse.Namespace) -> int:
@@ -357,8 +307,8 @@ def cmd_resolve_commits(args: argparse.Namespace) -> int:
     for name in order:
         entry = dict(pkgs[name])
         if entry["source_type"] == "git":
-            commit = resolve_remote_commit(entry["repo"], entry["ref"])
-            entry["commit"] = commit
+            entry.update(sg.resolve(entry))
+            commit = entry["commit"]
             print(f"[resolve] {name:20s} {entry['ref']:18s} -> {commit}")
         else:
             entry["commit"] = entry["sha256"]
@@ -366,8 +316,8 @@ def cmd_resolve_commits(args: argparse.Namespace) -> int:
         resolved_extras: list[dict[str, Any]] = []
         for extra in entry["extra_repos"]:
             e_copy = dict(extra)
-            e_commit = resolve_remote_commit(extra["repo"], extra["ref"])
-            e_copy["commit"] = e_commit
+            e_copy.update(sg.resolve(extra))
+            e_commit = e_copy["commit"]
             print(f"[resolve]   +{extra['name']:17s} {extra['ref']:18s} -> {e_commit}")
             resolved_extras.append(e_copy)
         entry["extra_repos"] = resolved_extras
@@ -377,6 +327,7 @@ def cmd_resolve_commits(args: argparse.Namespace) -> int:
     mpv_entry = pinned_packages.get("mpv", {})
     pinned = {
         "schema_version": 1,
+        "resolution_id": uuid.uuid4().hex,
         "resolved_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "manifest_sha256": manifest_sha,
         "profile": args.profile,
@@ -413,65 +364,6 @@ def _load_pinned(path: Path) -> dict[str, Any]:
     if not isinstance(data, dict) or data.get("schema_version") != 1:
         raise ManifestError(f"Invalid pinned manifest: {path}")
     return data
-
-
-def _fetch_git_repo(repo_url: str, ref: str, commit: str, dest: Path, *,
-                    submodules: bool = False, sparse_dir: str | None = None) -> None:
-    if not GIT_SHA_RE.fullmatch(commit):
-        raise ManifestError(f"Invalid pinned commit SHA for {repo_url}: {commit!r}")
-    if dest.exists():
-        shutil.rmtree(dest)
-    dest.mkdir(parents=True, exist_ok=True)
-    _run_git(["init"], cwd=dest)
-    _run_git(["remote", "add", "origin", repo_url], cwd=dest)
-
-    fetched = False
-    last_err: Exception | None = None
-    for attempt in range(1, 4):
-        try:
-            _run_git(["fetch", "--depth", "1", "--filter=blob:none", "origin", commit], cwd=dest, timeout=300)
-            fetched = True
-            break
-        except (ManifestError, subprocess.TimeoutExpired) as exc:
-            last_err = exc
-            if attempt < 3:
-                time.sleep(attempt * 2)
-    if not fetched:
-        for attempt in range(1, 3):
-            try:
-                _run_git(["fetch", "--depth", "1", "origin", ref], cwd=dest, timeout=300)
-                fetched = True
-                break
-            except (ManifestError, subprocess.TimeoutExpired) as exc:
-                last_err = exc
-                if attempt < 2:
-                    time.sleep(2)
-    if not fetched:
-        raise ManifestError(f"Failed to fetch {repo_url} @ {commit} ({ref}): {last_err}")
-
-    if sparse_dir:
-        # Cone mode retains the root license. Set it before checkout so that
-        # blob:none does not lazily download the entire AMF samples tree.
-        _run_git(["sparse-checkout", "set", "--cone", sparse_dir], cwd=dest)
-    _run_git(["checkout", "--detach", "FETCH_HEAD"], cwd=dest, timeout=300)
-    actual = _run_git(["rev-parse", "HEAD"], cwd=dest).strip().lower()
-    if actual != commit.lower():
-        # Attempt unshallowing fallback once only when remote returned a newer tip for a mutable ref.
-        raise ManifestError(f"Fetched commit mismatch for {repo_url} ({ref}): expected {commit}, got {actual}")
-
-    if submodules:
-        for attempt in range(1, 4):
-            try:
-                _run_git(
-                    ["submodule", "update", "--init", "--recursive", "--depth=1", "--filter=blob:none"],
-                    cwd=dest,
-                    timeout=300,
-                )
-                break
-            except (ManifestError, subprocess.TimeoutExpired) as exc:
-                if attempt == 3:
-                    raise ManifestError(f"Failed to update submodules for {repo_url}: {exc}") from exc
-                time.sleep(attempt * 3)
 
 
 def _validate_tar_member(member: tarfile.TarInfo) -> PurePosixPath:
@@ -523,7 +415,7 @@ def _extract_tarball_safe(archive_path: Path, dest: Path) -> None:
             shutil.move(str(item), str(dest / item.name))
 
 
-def _fetch_tarball(url: str, mirrors: list[str], expected_sha256: str, dest: Path) -> None:
+def _fetch_tarball(url: str, mirrors: list[str], expected_sha256: str, dest: Path) -> dict:
     if not SHA256_RE.fullmatch(expected_sha256):
         raise ManifestError(f"Invalid pinned tarball SHA-256: {expected_sha256!r}")
     urls = [url, *mirrors]
@@ -545,6 +437,7 @@ def _fetch_tarball(url: str, mirrors: list[str], expected_sha256: str, dest: Pat
                             f"SHA-256 mismatch for {candidate}: expected {expected_sha256}, got {actual}"
                         )
                     downloaded = True
+                    receipt = dict(head=actual, source=candidate, attempts=attempt, submodules={})
                     break
                 except (urllib.error.URLError, TimeoutError, OSError, ManifestError) as exc:
                     last_err = exc
@@ -556,35 +449,29 @@ def _fetch_tarball(url: str, mirrors: list[str], expected_sha256: str, dest: Pat
         if not downloaded:
             raise ManifestError(f"Failed to download verified tarball {url}: {last_err}")
         _extract_tarball_safe(archive, dest)
+        return receipt
 
 
 def cmd_fetch(args: argparse.Namespace) -> int:
     pinned = _load_pinned(args.pinned)
-    packages = pinned["packages"]
-    if args.package not in packages:
-        raise ManifestError(f"Package {args.package!r} not found in pinned manifest.")
-    entry = packages[args.package]
+    validate_pins(pinned, args)
+    if args.package not in pinned["packages"]:
+        raise ManifestError(f"Unknown pinned package: {args.package}")
+    entry = pinned["packages"][args.package]
+    deadline = time.monotonic() + 720
+    receipts = {}
     if entry["source_type"] == "git":
-        _fetch_git_repo(
-            entry["repo"],
-            entry["ref"],
-            entry["commit"],
-            args.dest,
-            submodules=bool(entry.get("submodules", False)),
-            sparse_dir="amf/public/include" if args.package == "amf" else None,
-        )
-    elif entry["source_type"] == "tarball":
-        _fetch_tarball(entry["url"], entry.get("mirrors", []), entry["sha256"], args.dest)
+        cone = {"amf": "amf/public/include", "angle-headers": "include"}.get(args.package)
+        receipts[args.package] = sg.fetch(entry, args.dest, deadline, sparse_dir=cone)
     else:
-        raise ManifestError(f"Unsupported source_type for {args.package!r}: {entry['source_type']!r}")
-
-    for extra in entry.get("extra_repos", []):
-        subdir = _check_safe_subdir(extra["subdir"], f"extra_repo {extra['name']} subdir")
-        target = (args.dest / subdir).resolve()
+        receipts[args.package] = _fetch_tarball(entry["url"], entry["mirrors"], entry["sha256"], args.dest)
+    for extra in entry["extra_repos"]:
+        target = (args.dest / extra["subdir"]).resolve()
         if not target.is_relative_to(args.dest.resolve()):
-            raise ManifestError(f"extra_repo target escapes package dir: {subdir!r}")
-        _fetch_git_repo(extra["repo"], extra["ref"], extra["commit"], target, submodules=False)
-    print(f"[fetch] {args.package} ready at {args.dest}")
+            raise ManifestError("Extra source outside package directory")
+        receipts[extra["name"]] = sg.fetch(extra, target, deadline)
+    evidence.record(args, pinned, receipts)
+    print(f"[fetch] {args.package} verified at {args.dest}")
     return 0
 
 
@@ -598,25 +485,39 @@ def validate_pins(pinned: dict[str, Any], args: argparse.Namespace) -> None:
                           ("profile", args.profile), ("channel", args.channel)):
         if pinned.get(key) != expected:
             raise ManifestError(f"Pinned {key} mismatch")
+    if not re.fullmatch(r"[a-f0-9]{32}", pinned.get("resolution_id", "")):
+        raise ManifestError("Missing or invalid resolution ID")
     resolved = pinned.get("packages", {})
     if set(resolved) != set(packages):
         raise ManifestError("Pinned package set mismatch")
     for name in order:
-        actual = dict(resolved[name])
-        commit = actual.pop("commit", "")
         expected_pkg = packages[name]
-        extras = [dict(e) for e in actual.get("extra_repos", [])]
-        for extra in extras:
-            revision = extra.pop("commit", "")
-            ref = extra["ref"]
-            if not GIT_SHA_RE.fullmatch(revision) or (GIT_SHA_RE.fullmatch(ref) and revision != ref):
-                raise ManifestError(f"Invalid extra revision for {name}")
-        actual["extra_repos"] = extras
-        if actual != expected_pkg or not GIT_SHA_RE.fullmatch(commit):
-            raise ManifestError(f"Invalid pinned entry for {name}")
-        ref = actual.get("ref", actual.get("sha256", ""))
-        if GIT_SHA_RE.fullmatch(ref) and commit != ref:
-            raise ManifestError(f"Immutable source mismatch for {name}")
+        package = resolved[name]
+        if not isinstance(package, dict) or not isinstance(package.get("extra_repos"), list):
+            raise ManifestError(f"Malformed source record for {name}")
+        extras = package["extra_repos"]
+        if len(extras) != len(expected_pkg["extra_repos"]):
+            raise ManifestError(f"Missing or unexpected extra source for {name}")
+        for src, spec in zip(evidence.entries(package), evidence.entries(expected_pkg), strict=True):
+            if not isinstance(src, dict):
+                raise ManifestError(f"Malformed source in {name}")
+            actual = {k: v for k, v in src.items() if k != "commit"}
+            if "repo" in spec:
+                actual.pop("transport", None)
+            if src is package:
+                actual["extra_repos"] = expected_pkg["extra_repos"]
+            if actual != spec:
+                field = next(k for k in sorted(actual.keys() | spec.keys())
+                             if k not in actual or k not in spec or actual[k] != spec[k])
+                raise ManifestError(f"Invalid pinned entry for {spec['name']} field={field}")
+            revision = src.get("commit")
+            if not isinstance(revision, str) or not GIT_SHA_RE.fullmatch(revision):
+                raise ManifestError(f"Invalid pinned commit for {spec['name']}")
+            if "repo" in spec:
+                sg.routes(src)
+            elif revision != spec["sha256"]:
+                raise ManifestError(f"Immutable source mismatch for {name}")
+        commit, ref = package["commit"], package.get("ref", "")
         if name in {"ffmpeg", "mpv"} and (
             pinned.get(name + "_commit") != commit or pinned.get(name + "_ref") != ref
         ):
@@ -642,6 +543,8 @@ def cmd_write_revisions(args: argparse.Namespace) -> int:
     if not re.fullmatch(r"[0-9]{1,3}", str(args.clang_version)):
         raise ManifestError(f"Invalid --clang-version: {args.clang_version!r}")
 
+    validate_pins(pinned, args)
+    observed = evidence.collect(args, pinned)
     upstream_commits: dict[str, str] = {}
     repo_urls: dict[str, str] = {}
     for name in pinned["order"]:
@@ -649,13 +552,13 @@ def cmd_write_revisions(args: argparse.Namespace) -> int:
         commit = str(entry["commit"]).lower()
         if not GIT_SHA_RE.fullmatch(commit):
             raise ManifestError(f"Invalid pinned commit for {name!r}: {commit!r}")
-        upstream_commits[name] = commit
+        upstream_commits[name] = observed["source_receipts"][name]["head"]
         repo_urls[name] = entry.get("repo") or entry.get("url") or ""
         for extra in entry.get("extra_repos", []):
             ec = str(extra["commit"]).lower()
             if not GIT_SHA_RE.fullmatch(ec):
                 raise ManifestError(f"Invalid pinned commit for extra_repo {extra['name']!r}: {ec!r}")
-            upstream_commits[extra["name"]] = ec
+            upstream_commits[extra["name"]] = observed["source_receipts"][extra["name"]]["head"]
             repo_urls[extra["name"]] = extra["repo"]
 
     revisions = {k: v[:12] for k, v in upstream_commits.items()}
@@ -676,8 +579,7 @@ def cmd_write_revisions(args: argparse.Namespace) -> int:
         "upstream_commits": upstream_commits,
         "revisions": revisions,
         "repo_urls": repo_urls,
-        "patched_heads": {},
-        "committed_patch_sha256": {},
+        **observed,
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
@@ -736,6 +638,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--toolchain-digest", required=True)
     p_rev.set_defaults(func=cmd_write_revisions)
 
+    for step in (p_fetch, p_rev):
+        step.add_argument("--evidence-dir", type=Path, required=True)
+        step.add_argument("--arch", choices=("x86-64-v3", "x86-64"), required=True)
+        step.add_argument("--stamp", required=True)
+        step.add_argument("--manifest", type=Path, required=True)
+        step.add_argument("--repo-root", type=Path)
+        step.add_argument("--profile", required=True)
+        step.add_argument("--channel", required=True)
+        step.add_argument("--license", choices=["gpl", "nonfree"], required=True)
+        step.add_argument("--ffmpeg-ref", default="")
+        step.add_argument("--mpv-ref", default="")
+
     return parser
 
 
@@ -744,8 +658,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return int(args.func(args))
     except ManifestError as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
+        print(f"ERROR: {args.command} package={getattr(args, 'package', '-')} {exc}", file=sys.stderr)
+        return exc.code if isinstance(exc, sg.GitError) and 0 < exc.code <= 255 else 1
 
 
 if __name__ == "__main__":
