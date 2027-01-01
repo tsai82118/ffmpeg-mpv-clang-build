@@ -7,8 +7,15 @@ case "$PKG_NAME" in
     curl)
         cross_cmake -DBUILD_CURL_EXE=OFF -DBUILD_EXAMPLES=OFF -DBUILD_LIBCURL_DOCS=OFF \
             -DBUILD_MISC_DOCS=OFF -DCURL_USE_OPENSSL=ON -DCURL_USE_SCHANNEL=OFF \
-            -DHTTP_ONLY=ON -DCURL_USE_LIBPSL=OFF -DCURL_USE_LIBSSH2=OFF \
-            -DCURL_USE_LIBIDN2=OFF -DUSE_NGHTTP2=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF
+            -DCURL_USE_LIBPSL=ON -DCURL_USE_LIBSSH2=OFF -DUSE_LIBIDN2=OFF \
+            -DCURL_CA_NATIVE=ON -DCURL_WINDOWS_SSPI=ON -DUSE_WIN32_IDN=ON \
+            -DUSE_NGHTTP2=ON -DUSE_NGTCP2=ON -DCURL_BROTLI=ON -DCURL_ZSTD=ON \
+            -DCMAKE_C_FLAGS="-DNGHTTP2_STATICLIB -DNGHTTP3_STATICLIB -DNGTCP2_STATICLIB -DPSL_STATIC"
+        grep -qx '#define CURL_CA_NATIVE 1' "$BUILD_DIR/lib/curl_config.h"
+        # Exercise the actual MinGW static closure, without contacting any server.
+        read -ra curl_flags <<< "$("$TARGET_ARCH-pkg-config" --static --cflags --libs libcurl)"
+        "$TARGET_ARCH-clang" "$SCRIPT_DIR/check-curl.c" "${curl_flags[@]}" -o "$BUILD_DIR/check-curl.exe"
+        WINEDEBUG=-all WINEPREFIX="$WORK_DIR/curl-wine" wine "$BUILD_DIR/check-curl.exe"
         ;;
     dlfcn) cross_cmake -DBUILD_TESTS=OFF ;;
     ladspa) install -m 644 "$SRC_DIR/src/ladspa.h" "$PREFIX/include/" ;;

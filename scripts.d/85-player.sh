@@ -55,6 +55,13 @@ case "$PKG_NAME" in
             -DALSOFT_EXAMPLES=OFF -DALSOFT_UTILS=OFF \
             -DALSOFT_INSTALL_CONFIG=OFF -DALSOFT_INSTALL_HRTF_DATA=OFF \
             -DALSOFT_INSTALL_AMBDEC_PRESETS=OFF
+        # FFmpeg's standalone alGetError probe needs COM and the known-folder GUIDs.
+        for lib in ole32 uuid; do
+            pc="$PREFIX/lib/pkgconfig/openal.pc"
+            if ! grep -Eq "^Libs(\.private)?:.*[[:space:]]-l$lib([[:space:]]|$)" "$pc"; then
+                sed -i "/^Libs.private:/s/$/ -l$lib/" "$pc"
+            fi
+        done
         ;;
     rubberband)
         cross_meson -Dauto_features=disabled -Dfft=builtin -Dresampler=builtin

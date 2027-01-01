@@ -18,6 +18,19 @@ set -euo pipefail
     fi
 )
 
+# Build a Linux shader compiler from shaderc's pinned DEPS. The Windows
+# shaderc libraries cannot serve as executables during cross-compilation.
+if [[ "$PROFILE" == full ]]; then
+    host="$BUILD_DIR/glslang-host"
+    cmake -S "$SRC_DIR/third_party/glslang" -B "$host" -G Ninja \
+        -DCMAKE_C_COMPILER="$HOST_CC" -DCMAKE_CXX_COMPILER="$HOST_CXX" \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" \
+        -DENABLE_OPT=OFF -DENABLE_GLSLANG_BINARIES=ON -DGLSLANG_TESTS=OFF
+    cmake --build "$host" --target glslang-standalone --parallel "$((JOBS < 2 ? JOBS : 2))"
+    install -Dm755 "$host/StandAlone/glslang" "$WORK_DIR/bin/glslang"
+    cp -a "$SRC_DIR/third_party/spirv-headers/include/spirv" "$PREFIX/include/"
+fi
+
 cmake -S "$SRC_DIR" -B "$BUILD_DIR" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN_FILE" \
     -DCMAKE_BUILD_TYPE=Release \

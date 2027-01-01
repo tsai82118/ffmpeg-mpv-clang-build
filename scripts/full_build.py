@@ -13,6 +13,7 @@ from manifest_tool import GIT_SHA_RE, sha256_file
 from verify_build import PLAYER_FEATURES, PLAYER_SDK
 from release_revisions import check_archives, merge_revisions
 from target_policy import PGO_PACKAGES, THINLTO_IMPORT_FLAGS
+from ffmpeg_inventory import TABLES, missing
 
 ARCHES = ("x86-64-v3", "x86-64")
 PRODUCTS = ("ffmpeg", "mpv")
@@ -81,6 +82,10 @@ def inspect_build(root, arch, stamp):
                     digest_exe = hashlib.file_digest(stream, "sha256").hexdigest()
                 require(digest_exe == report["SHA256"][binary].lower(), f"{name}: {binary} changed")
             if product == "ffmpeg":
+                registry = report["WineSmoke"].get("Registry") or {}
+                require(all(registry.get(t) for t in TABLES) and not missing(registry),
+                        f"{name}: incomplete FFmpeg registry")
+                result["registry"] = {t: registry[t] for t in TABLES}
                 for key in ("HasWave3Parity", "HasLibvmaf", "X264BitDepthMultilib"):
                     require(report.get(key) is True, f"{name}: {key} missing")
             else:
@@ -113,6 +118,7 @@ def compare(root, pin, builder, stamp, publish):
         sources.update({extra["name"]: extra["commit"] for extra in value["extra_repos"]})
     require(sources == merged["upstream_commits"], "build differs from resolved inputs")
     previous = None
+    registry = None
     optimization = None
     if publish:
         check_archives(paths)
@@ -125,6 +131,9 @@ def compare(root, pin, builder, stamp, publish):
         optimization = summary["optimization"]
         require(previous is None or summary["shaders"] == previous, "cross-arch shader mismatch")
         previous = summary["shaders"]
+        require(summary.get("registry") and not missing(summary["registry"]), "missing FFmpeg features")
+        require(registry is None or registry == summary["registry"], "cross-arch registry mismatch")
+        registry = summary["registry"]
         for product in PRODUCTS:
             info = summary[product]
             require(info["filename"] == archive_name(product, arch, stamp) and info["size"] > 0, "wrong archive")

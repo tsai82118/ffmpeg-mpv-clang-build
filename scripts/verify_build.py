@@ -205,7 +205,7 @@ def parse_pe_info(file_path: Path) -> dict:
 def parse_config_mak(path: Path) -> dict[str, str]:
     values: dict[str, str] = {}
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.startswith("CONFIG_") and "=" in line:
+        if line.startswith(("CONFIG_", "HAVE_VAAPI_WIN32=")) and "=" in line:
             key, val = line.split("=", 1)
             values[key.strip()] = val.strip()
     return values
@@ -481,6 +481,7 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
         compiler_info = ""
         smoke_results: dict[str, str] = {}
         decoders = {}
+        inventory = None
         if check_ffmpeg:
             # 1. Version match across ffmpeg / ffprobe / ffplay
             for tool in ("ffmpeg", "ffprobe", "ffplay"):
@@ -510,7 +511,7 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
                     "--enable-nonfree", "--enable-libfdk-aac",
                     "--enable-libfdk-xhe-aac", "--enable-libmpeghdec",
                     "--enable-libnpp", "--enable-cuda-nvcc",
-                    "--enable-decklink", "--enable-libndi-newtek",
+                    "--enable-decklink", "--enable-libndi-newtek", "--enable-libzvbi",
                 ]
                 leaked = [f for f in forbidden_flags if re.search(r"(?<!\S)" + re.escape(f) + r"(?!\S)", bc_text)]
                 if leaked:
@@ -649,6 +650,14 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
                     f"{'libvmaf, ' if not args.allow_no_vmaf else ''}"
                     f"{'Wave3-Parity, ' if args.expect_wave3 else ''}Hwaccels verified"
                 )
+
+            if args.expect_suite:
+                from ffmpeg_inventory import capture, missing
+                inventory = capture(run_exe)
+                absent = missing(inventory)
+                if absent:
+                    raise RuntimeError(f"Missing full-suite registrations: {absent}")
+                print("[SUITE OK] Checked actual FFmpeg registries")
 
             # 4. Synthetic lavfi smoke tests
             aac_codec = "libfdk_aac" if args.license == "nonfree" else "aac"
@@ -795,6 +804,7 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
             "Versions": versions,
             "SmokeTests": smoke_results,
             "Decoders": decoders,
+            "Registry": inventory,
             "Mpv": mpv_info,
         }
 
@@ -833,6 +843,7 @@ def main() -> int:
     parser.add_argument("--opt-profile", choices=("default", "pgo", "train"), default="")
     parser.add_argument("--thinlto-import-flags", default="")
     parser.add_argument("--pgo-packages", default="")
+    parser.add_argument("--expect-suite", action="store_true", help="Require Windows full-suite features")
     args = parser.parse_args()
 
     raw_target = args.target or args.stage_dir
@@ -939,7 +950,7 @@ def main() -> int:
 
             if args.license == "gpl":
                 forbidden_cfg = [
-                    "CONFIG_NONFREE", "CONFIG_LIBFDK_AAC",
+                    "CONFIG_NONFREE", "CONFIG_LIBFDK_AAC", "CONFIG_LIBZVBI",
                     "CONFIG_LIBFDK_XHE_AAC", "CONFIG_LIBMPEGHDEC",
                     "CONFIG_LIBNPP", "CONFIG_DECKLINK", "CONFIG_CUDA_NVCC", "CONFIG_LIBNDI_NEWTEK",
                 ]
@@ -993,6 +1004,15 @@ def main() -> int:
                     if not args.allow_no_whisper:
                         required_cfg.append("CONFIG_WHISPER")
 
+            if args.expect_suite:
+                required_cfg.append("HAVE_VAAPI_WIN32")
+                required_cfg.extend("CONFIG_" + name.upper() for name in (
+                    "libass libfreetype libfribidi libharfbuzz sdl2 cuda d3d11va d3d12va dxva2 zlib iconv "
+                    "libdvdread libdvdnav libbluray librubberband openal libfontconfig lcms2 libxml2 "
+                    "vaapi cuvid mediafoundation libwebp libtheora libxvid libdavs2 "
+                    "libxavs2 libuavs3d libastcenc libsrt libssh bzlib lzma libsnappy "
+                    "libopencore_amrnb libopencore_amrwb libvo_amrwbenc libgsm libopenmpt "
+                    "libmodplug libgme libbs2b libmysofa libcurl_protocol").split())
             missing_cfg = []
             for key in required_cfg:
                 enabled = cfg.get(key) in {"yes", "1"}
@@ -1035,6 +1055,11 @@ def main() -> int:
                 if not doc_p.is_file() or doc_p.stat().st_size == 0:
                     raise RuntimeError(f"Missing required GPLv3 distribution notice/metadata file: {doc_p}")
             if args.profile == "full":
+                if args.expect_suite:
+                    from bundle_licenses import require_suite_notices
+                    terms = stage_dir / "LICENSES" / "third-party"
+                    require_suite_notices(f.name for f in terms.iterdir()
+                                          if f.is_file() and not f.is_symlink() and f.stat().st_size)
                 for filename in ("vvenc-LICENSE.txt", "vvdec-LICENSE.txt", "lcevcdec-LICENSE.md", "lcevcdec-COPYING.txt"):
                     notice = stage_dir / "LICENSES" / "third-party" / filename
                     if not notice.is_file() or not notice.stat().st_size:

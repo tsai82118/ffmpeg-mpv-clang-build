@@ -53,7 +53,7 @@ if [[ "${LOCAL_PRODUCT:-}" == mpv ]]; then
 fi
 
 probe=0
-FEATURES=(--enable-schannel --disable-opencl)
+FEATURES=(--enable-schannel --disable-opencl --disable-vaapi --disable-bzlib --disable-lzma)
 if [[ "$PROFILE" == full ]]; then
     if ! grep -q -- '--enable-libvvdec' "$SRC_DIR/configure"; then
         git -C "$SRC_DIR" apply --check "$WORK_DIR/vvdec.patch"
@@ -70,9 +70,21 @@ if [[ "$PROFILE" == full ]]; then
             s/(lf_modifier_enable_(tca_correction|distortion_correction|vignetting_correction|projection_transform)\(lensfun->modifier)([,)])/\1, lensfun->lens, lensfun->focal_length\3/
         ' "$SRC_DIR/libavfilter/vf_lensfun.c"
     fi
+    test -x "$WORK_DIR/bin/glslang"
     probe=1
-    FULL_CFLAGS="-DLIBTWOLAME_STATIC -DZMQ_STATIC -DCURL_STATICLIB -DRABBITMQ_STATIC"
+    FULL_CFLAGS="-DLIBTWOLAME_STATIC -DZMQ_STATIC -DCURL_STATICLIB -DRABBITMQ_STATIC -DMODPLUG_STATIC -DLIBSSH_STATIC -DAL_LIBTYPE_STATIC"
     FEATURES=(
+        --glslc="$WORK_DIR/bin/glslang"
+        --enable-libdvdread --enable-libdvdnav --enable-libbluray --enable-librubberband
+        --enable-openal --enable-libfontconfig --enable-lcms2 --enable-libxml2
+        --enable-vaapi --enable-cuvid --enable-mediafoundation
+        --enable-libwebp --enable-libtheora --enable-libxvid --enable-libdavs2
+        --enable-libxavs2 --enable-libuavs3d --enable-libastcenc
+        --enable-libsrt --enable-libssh --enable-bzlib --enable-lzma --enable-libsnappy
+        --enable-libopencore-amrnb --enable-libopencore-amrwb --enable-libvo-amrwbenc
+        --enable-libgsm --enable-libopenmpt --enable-libmodplug --enable-libgme
+        # ZVBI packet-830 and PDC are GPL-2.0-only in the reviewed source.
+        --enable-libbs2b --enable-libmysofa --disable-libzvbi
         --enable-openssl --disable-schannel --enable-opencl
         --enable-gmp --enable-libcurl --enable-frei0r --enable-ladspa --enable-libvidstab
         --enable-libqrencode --enable-libquirc --enable-chromaprint --enable-librist
@@ -133,12 +145,9 @@ if ! CONF="$probe" "$SRC_DIR/configure" \
     --disable-debug \
     --disable-libxcb \
     --disable-xlib \
-    --disable-vaapi \
     --disable-vdpau \
     --disable-sndio \
     --disable-alsa \
-    --disable-bzlib \
-    --disable-lzma \
     --extra-cflags="-I${PREFIX}/include ${FULL_CFLAGS:-}" \
     --extra-cxxflags="-I${PREFIX}/include" \
     --extra-ldflags="-L${PREFIX}/lib -Wl,--guard-cf" \
@@ -151,6 +160,10 @@ fi
 # Third-party static archives may still need libwinpthread. FFmpeg uses Win32.
 grep -qx '#define HAVE_W32THREADS 1' config.h
 grep -qx '#define HAVE_PTHREADS 0' config.h
+if [[ "$PROFILE" == full ]]; then
+    grep -qx 'HAVE_SPIRV_UNIFIED1_SPIRV_H=yes' ffbuild/config.mak
+    grep -qx 'CONFIG_SCALE_VULKAN_FILTER=yes' ffbuild/config.mak
+fi
 python3 -B "$SCRIPT_DIR/terminal_build.py" build make -j"$JOBS"
 make install
 

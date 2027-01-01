@@ -33,7 +33,7 @@ FFmpeg、ffprobe、ffplay 和 mpv 在最終連結時採用 `-import-instr-limit=
 
 ### Windows 播放器與來源驗證
 
-完整 GPL 配置在 FFmpeg 之後才安裝播放器專用依賴。mpv.exe 靜態連結 FFmpeg，另附可供其他程式嵌入的 libmpv DLL、MinGW 匯入庫和公開標頭。Windows 版啟用 Win32 threads、WASAPI、D3D11、Vulkan、OpenGL、ANGLE、VA-API Win32、CUDA 互通、SDL2、OpenAL、MuJS、LuaJIT、subrandr、VapourSynth、壓縮檔、CDDA、DVD-Audio、DVD 導覽與 Blu-ray。解碼器清單由本次 FFmpeg 提供，硬體加速仍取決於驅動與裝置。最小配置不需要這組附加庫。
+完整 GPL 配置在 FFmpeg 之前先建置共用的光碟、Rubber Band、OpenAL 和 Win32 VA-API 依賴，再安裝播放器專用依賴。詳見 [M2d 功能範圍與驗收方式](docs/m2d.md)。mpv.exe 靜態連結 FFmpeg，另附可供其他程式嵌入的 libmpv DLL、MinGW 匯入庫和公開標頭。Windows 版啟用 Win32 threads、WASAPI、D3D11、Vulkan、OpenGL、ANGLE、VA-API Win32、CUDA 互通、SDL2、OpenAL、MuJS、LuaJIT、subrandr、VapourSynth、壓縮檔、CDDA、DVD-Audio、DVD 導覽與 Blu-ray。解碼器清單由本次 FFmpeg 提供，硬體加速仍取決於驅動與裝置。最小配置不需要這組附加庫。
 
 [著色器指南](packages/README-MPV-SHADERS.txt) 說明 25 個 GLSL 檔案的使用方式。預設不載入濾鏡。內顯先試 Ctrl+1，中階寫實影片試 Ctrl+2，動畫試 Ctrl+3，高階 GPU 試 Ctrl+4。Ctrl+0 可清空濾鏡。這些快捷鍵需自行載入範本，發行包不含 input_plus.lua，Alt+g 維持註解。授權檔與各別來源保留在 LICENSES/shaders。
 

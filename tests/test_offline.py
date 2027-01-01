@@ -1706,6 +1706,47 @@ class FullBuildTests(unittest.TestCase):
         self.assertIn("--bit-depth=all", (REPO_ROOT / "scripts.d/55-video.sh").read_text())
         self.assertIn("-DENABLE_MULTILIB=ON", (REPO_ROOT / "scripts.d/55-video.sh").read_text())
 
+    def test_suite_notice_coverage(self):
+        from bundle_licenses import SUITE_PACKAGES, require_suite_notices
+        self.assertEqual(set(SUITE_PACKAGES), {key for key, spec in self.manifest["packages"].items()
+                                              if spec.get("stage") == "scripts.d/76-suite.sh"})
+        names = {p + "-LICENSE.txt" for p in SUITE_PACKAGES}
+        names.update({"libpsl-LICENSE.chromium", "libopenmpt-LICENSE.BSD-3-Clause.txt",
+                      "libopenmpt-LICENSE.BSL-1.0.txt", "shaderc-LICENSE-glslang.txt",
+                      "shaderc-LICENSE-spirv-headers.txt", "shaderc-LICENSE-spirv-tools.txt"})
+        require_suite_notices(names)
+        for name in ("libtheora-LICENSE.txt", "libpsl-LICENSE.chromium", "libopenmpt-LICENSE.BSL-1.0.txt"):
+            with self.assertRaises(RuntimeError):
+                require_suite_notices(names - {name})
+
+    def test_suite_inventory_and_source_order(self):
+        import ffmpeg_inventory as inv
+        order = self.manifest["profiles"]["full"]
+        minimal = self.manifest["profiles"]["minimal"]
+        packages = self.manifest["packages"]
+        for key in ("libdvdnav libdvdread libbluray libudfread libva rubberband openal-soft "
+                    "libwebp libtheora xvidcore davs2 xavs2 uavs3d astc libssh srt bzip2 xz-utils "
+                    "libzstd opencore-amr vo-amrwbenc libgsm libopenmpt libmodplug game-music-emu "
+                    "libbs2b libmysofa snappy").split():
+            self.assertLess(order.index(key), order.index("ffmpeg"))
+            self.assertNotIn(key, minimal)
+        self.assertTrue({"libpsl", "nghttp2", "nghttp3", "ngtcp2", "libzstd", "brotli"}
+                        <= set(packages["curl"]["depends"]))
+        self.assertNotIn("zvbi", packages)
+        self.assertEqual(inv.names("formats", " D. = Demux\n DE mov,mp4  Movie"), ["mov", "mp4"])
+        self.assertEqual(inv.names("filters", " T. = timeline\n .. rubberband A->A"), ["rubberband"])
+        self.assertEqual(inv.names("protocols", "Input:\n  srt\nOutput:\n  srt"), ["srt"])
+        with self.assertRaises(ValueError):
+            inv.names("decoders", " V..... = Video")
+        registry = {t: inv.REQUIRED.get(t, "sample").split() for t in [*inv.TABLES, "buildconf"]}
+        base = dict(commit="a" * 40, arch="x86-64", license="gpl", registry=registry)
+        self.assertTrue(inv.compare(base, base)["matched"])
+        candidate = dict(base, commit="b" * 40, registry=dict(registry, hwaccels=[]))
+        compared = inv.compare(base, candidate)
+        self.assertFalse(compared["matched"])
+        self.assertEqual(compared["delta"]["hwaccels"]["removed"], ["vaapi"])
+        self.assertEqual(inv.missing(candidate["registry"]), {"hwaccels": ["vaapi"]})
+
     def test_decoder_inventories(self):
         from verify_build import decoder_names
         ff = [" V..... = Video", " A....D aac   AAC", " V....D h264  H.264", " V..... libdav1d AV1"]
@@ -1977,6 +2018,9 @@ class DistributionTests(unittest.TestCase):
                                   X264BitDepthMultilib=True, CuratedShaders={"GlslCount": 25},
                                   SHA256={key: sha256_bytes(key.encode()) for key in files})
                     report["WineSmoke"] = dict(Decoders=dict(V=["h264"], A=["aac"]))
+                    if product == "ffmpeg":
+                        from ffmpeg_inventory import TABLES, REQUIRED
+                        report["WineSmoke"]["Registry"] = {t: REQUIRED.get(t, "sample").split() for t in TABLES}
                     if product == "mpv":
                         report["WineSmoke"]["Mpv"] = dict(MuJSPlayback=True, LuaAutoProfile=True, ClientInitialized=True)
                         report["PlayerSuite"] = dict(DLL=files[-1], Features=sorted(full.PLAYER_FEATURES),

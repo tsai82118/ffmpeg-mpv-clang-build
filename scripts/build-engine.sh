@@ -741,6 +741,7 @@ VERIFY_PROFILE_ARGS=(--opt-profile "$OPT_PROFILE"
     --thinlto-import-flags="$THIN_IMPORT_FLAGS" --pgo-packages "$PGO_PACKAGES")
 if [[ "$PROFILE" == full ]]; then
     VERIFY_PROFILE_ARGS+=(--mingw-prefix "$PREFIX" --expect-wave3)
+    if [[ "$LICENSE" == gpl ]]; then VERIFY_PROFILE_ARGS+=(--expect-suite); fi
     if [[ "$LOCAL_PRODUCT" != ffmpeg ]]; then
         VERIFY_PROFILE_ARGS+=(--expect-curated-shaders --expect-player-suite
             --libmpv-probe "$WORK_DIR/mpv-client-smoke.exe")

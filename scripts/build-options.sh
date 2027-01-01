@@ -12,6 +12,21 @@ collect_notices() (
     done
     case "$pkg" in
         fdk-aac) nested=xhe-aac/NOTICE; name=NOTICE-xhe-aac ;;
+        shaderc)
+            for notice in glslang/LICENSE.txt spirv-headers/LICENSE spirv-tools/LICENSE; do
+                nested="third_party/$notice"
+                [[ -s "$src/$nested" && -f "$src/$nested" && ! -L "$src/$nested" ]] || exit 1
+                cp "$src/$nested" "$dest/LICENSE-${notice%%/*}.txt"
+            done
+            nested=""
+            ;;
+        libpsl) nested=src/LICENSE.chromium; name=LICENSE.chromium ;;
+        libopenmpt)
+            for notice in "$src"/src/mpt/LICENSE.{BSD-3-Clause,BSL-1.0}.txt; do
+                [[ -s "$notice" && -f "$notice" && ! -L "$notice" ]] || exit 1
+                cp "$notice" "$dest/"
+            done
+            ;;
         avisynth) nested=distrib/docs/english/source/avisynthdoc/license.rst; name=LICENSE.rst ;;
         glib) nested=LICENSES/LGPL-2.1-or-later.txt; name=LICENSE-LGPL-2.1-or-later.txt ;;
         liblensfun) nested=docs/lgpl-3.0.txt; name=LICENSE-lgpl-3.0.txt ;;

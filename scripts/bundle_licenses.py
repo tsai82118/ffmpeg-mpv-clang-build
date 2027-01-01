@@ -72,6 +72,26 @@ def copy_third_party_notices(src_dir: Path | None, out_dir: Path) -> list[str]:
     return copied
 
 
+SUITE_PACKAGES = (
+    "bzip2 xz-utils libzstd nghttp2 nghttp3 ngtcp2 publicsuffix libpsl libssh srt "
+    "libwebp libtheora xvidcore davs2 xavs2 uavs3d astc opencore-amr vo-amrwbenc "
+    "libgsm libopenmpt libmodplug game-music-emu libbs2b libmysofa snappy"
+).split()
+
+
+def require_suite_notices(names):
+    names = set(names)
+    missing = {"astc-LICENSE.txt", "libpsl-LICENSE.chromium",
+               "libopenmpt-LICENSE.BSD-3-Clause.txt", "libopenmpt-LICENSE.BSL-1.0.txt",
+               "shaderc-LICENSE-glslang.txt", "shaderc-LICENSE-spirv-headers.txt",
+               "shaderc-LICENSE-spirv-tools.txt"} - names
+    for package in SUITE_PACKAGES:
+        if not any(name.startswith(package + "-") for name in names):
+            missing.add(package)
+    if missing:
+        raise RuntimeError(f"Missing full-suite notices: {sorted(missing)}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Bundle license documentation and corresponding-source manifest into staging dir.")
     parser.add_argument("--repo-license", required=True, type=Path, help="Path to binary archive GPLv3 license file (e.g., licenses/GPL-3.0.txt)")
@@ -109,10 +129,13 @@ def main() -> int:
     write_utf8_lf(args.out_dir / "LICENSE.txt", license_text)
 
     copied_third_party = copy_third_party_notices(args.src_dir, args.out_dir)
-    if json.loads(args.revisions.read_text(encoding="utf-8")).get("profile") == "full":
+    revisions = json.loads(args.revisions.read_text(encoding="utf-8"))
+    if revisions.get("profile") == "full":
         mandatory = {"vvenc-LICENSE.txt", "vvdec-LICENSE.txt", "lcevcdec-LICENSE.md", "lcevcdec-COPYING.txt"}
         if args.license == "nonfree":
             mandatory.update({"fdk-aac-NOTICE", "fdk-aac-NOTICE-xhe-aac", "mpeghdec-LICENSE.txt"})
+        if "astc" in revisions.get("upstream_commits", {}):
+            require_suite_notices(copied_third_party)
         missing = mandatory.difference(copied_third_party)
         if missing:
             raise SystemExit(f"Missing mandatory verbatim notices: {sorted(missing)}")
