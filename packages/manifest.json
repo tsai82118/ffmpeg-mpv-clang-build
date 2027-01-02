@@ -177,6 +177,7 @@
       "libbs2b",
       "libmysofa",
       "snappy",
+      "zvbi",
       "ffmpeg",
       "mujs",
       "angle-headers",
@@ -190,9 +191,9 @@
   "packages": {
     "zlib": {
       "stage": "scripts.d/05-zlib.sh",
-      "source_type": "git",
-      "repo": "https://github.com/madler/zlib.git",
-      "ref": "v1.4",
+      "source_type": "tarball",
+      "url": "https://codeload.github.com/zlib-ng/zlib-ng/tar.gz/refs/tags/2.3.3",
+      "sha256": "f9c65aa9c852eb8255b636fd9f07ce1c406f061ec19a2e7d508b318ca0c907d1",
       "license": "Zlib",
       "gpl_only": false,
       "nonfree_only": false,
@@ -474,6 +475,7 @@
         "libbs2b",
         "libmysofa",
         "snappy",
+        "zvbi",
         "libxml2",
         "lcms2",
         "fontconfig"
@@ -1829,6 +1831,16 @@
       "license": "BSD-3-Clause",
       "depends": [
         "zlib"
+      ]
+    },
+    "zvbi": {
+      "stage": "scripts.d/77-zvbi.sh",
+      "source_type": "tarball",
+      "url": "https://deb.debian.org/debian/pool/main/z/zvbi/zvbi_0.2.47.orig.tar.gz",
+      "sha256": "e993da38cd10519e0f04b9b2d7ea39893078cc17459684b4fa01d8d19fff883a",
+      "license": "LGPL-2.0-or-later AND LGPL-2.1-or-later AND MIT AND (GPL-2.0-or-later OR BSD-3-Clause)",
+      "depends": [
+        "libiconv"
       ]
     },
     "snappy": {

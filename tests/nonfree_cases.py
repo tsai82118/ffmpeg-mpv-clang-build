@@ -74,12 +74,14 @@ class NonfreeTests(unittest.TestCase):
 
     def test_matched_pgo_and_corruption(self):
         pins = {k: {"commit": "a" * 40} for k in pr.REQUIRED_UPSTREAM_KEYS}
+        pins["zlib"]["commit"] = nf.load(nf.ROOT / "packages/manifest.json")["packages"]["zlib"]["sha256"]
         files = {f"pgo-clang-{a}.profdata": a.encode() for a in pr.VALID_ARCHES}
         sums = {k: sha256(v).hexdigest() for k, v in files.items()}
         metadata = dict(schema_version=1, repository=nf.REPO, license=pr.PGO_LICENSE,
                         clang_version=self.lock["clang_version"], builder_commit="a" * 64,
                         toolchain_digest=self.lock["image_digest"], cfg_enabled=True,
                         built_utc=datetime.now(timezone.utc).isoformat(), fp_contract_mode="on",
+                        auto_init_flags=pr.AUTO_INIT_FLAGS,
                         upstream_commits={k: v["commit"] for k, v in pins.items()},
                         hot_targets=list(pr.REQUIRED_HOT_TARGETS),
                         archives={k: dict(sha256=sums[k], size_bytes=len(v)) for k, v in files.items()})
@@ -93,6 +95,8 @@ class NonfreeTests(unittest.TestCase):
 
         with mock.patch.object(nf, "download", fetch):
             self.assertTrue(nf.profiles("required", self.root / "ok", self.lock, pins))
+            stale = dict(pins, zlib={"commit": "b" * 40})
+            self.assertFalse(nf.profiles("auto", self.root / "stale", self.lock, stale))
             pins["mpv"]["commit"] = "b" * 40
             self.assertFalse(nf.profiles("auto", self.root / "drift", self.lock, pins))
             del pins["mpv"]

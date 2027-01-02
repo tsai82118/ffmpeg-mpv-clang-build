@@ -83,8 +83,7 @@ if [[ "$PROFILE" == full ]]; then
         --enable-libsrt --enable-libssh --enable-bzlib --enable-lzma --enable-libsnappy
         --enable-libopencore-amrnb --enable-libopencore-amrwb --enable-libvo-amrwbenc
         --enable-libgsm --enable-libopenmpt --enable-libmodplug --enable-libgme
-        # ZVBI packet-830 and PDC are GPL-2.0-only in the reviewed source.
-        --enable-libbs2b --enable-libmysofa --disable-libzvbi
+        --enable-libbs2b --enable-libmysofa
         --enable-openssl --disable-schannel --enable-opencl
         --enable-gmp --enable-libcurl --enable-frei0r --enable-ladspa --enable-libvidstab
         --enable-libqrencode --enable-libquirc --enable-chromaprint --enable-librist
@@ -101,6 +100,11 @@ if [[ "$PROFILE" == full ]]; then
         --enable-libcodec2 --enable-libilbc --enable-libopus --enable-libvorbis --enable-libmp3lame
         --enable-avisynth --enable-vapoursynth --enable-amf --enable-libvpl --enable-libvmaf
     )
+    if [[ "$LICENSE" == gpl ]]; then
+        FEATURES+=(--enable-libzvbi)
+    else
+        FEATURES+=(--disable-libzvbi)
+    fi
 fi
 
 record_source_patch

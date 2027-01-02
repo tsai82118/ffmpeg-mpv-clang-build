@@ -29,8 +29,10 @@ GIT_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 DATE_TAG_RE = re.compile(r"^[0-9]{8}$")
 VALID_ARCHES = ("x86-64-v3", "x86-64")
-REQUIRED_UPSTREAM_KEYS = PGO_PACKAGES
-REQUIRED_HOT_TARGETS = REQUIRED_UPSTREAM_KEYS + FFMPEG_COMPONENTS
+# Provider identity invalidates old stock-zlib profiles without training zlib.
+REQUIRED_UPSTREAM_KEYS = PGO_PACKAGES + ("zlib",)
+REQUIRED_HOT_TARGETS = PGO_PACKAGES + FFMPEG_COMPONENTS
+AUTO_INIT_FLAGS = "-ftrivial-auto-var-init=zero -ftrivial-auto-var-init-max-size=64"
 PGO_LICENSE = "gplv3-synthetic-lavfi"
 PGO_FILENAME_RE = re.compile(r"^pgo-clang-(x86-64-v3|x86-64)\.profdata$")
 SUMS_LINE_RE = re.compile(
@@ -154,6 +156,8 @@ def decide_pgo(
         }
     if prev.get("toolchain_digest") != toolchain_digest:
         return {"should_pgo": True, "reason": "toolchain_digest changed", "age_days": age_days}
+    if prev.get("auto_init_flags") != AUTO_INIT_FLAGS:
+        return {"should_pgo": True, "reason": "product auto-init flags changed", "age_days": age_days}
     if prev.get("fp_contract_mode") != "on":
         return {"should_pgo": True, "reason": "fp_contract_mode != on", "age_days": age_days}
     if prev.get("cfg_enabled") is not True:
@@ -225,6 +229,9 @@ def _validate_upstream_commits(raw: object) -> dict[str, str]:
     out: dict[str, str] = {}
     for key in REQUIRED_UPSTREAM_KEYS:
         out[key] = _validate_git_sha(raw.get(key), f"upstream_commits[{key}]")
+    manifest = Path(__file__).resolve().parents[1] / "packages/manifest.json"
+    if out["zlib"] != json.loads(manifest.read_bytes())["packages"]["zlib"]["sha256"]:
+        raise ValueError("PGO zlib provider differs from the pinned archive")
     return out
 
 
@@ -305,6 +312,8 @@ def assemble_pgo_release(
             raise ValueError(f"clang_version mismatch in {desc_path}: {desc.get('clang_version')!r} != {clang_version!r}")
         if desc.get("toolchain_digest") != toolchain_digest:
             raise ValueError(f"toolchain_digest mismatch in {desc_path}")
+        if desc.get("auto_init_flags") != AUTO_INIT_FLAGS:
+            raise ValueError(f"product auto-init flags mismatch in {desc_path}")
         if desc.get("fp_contract_mode") != "on":
             raise ValueError(f"fp_contract_mode must be 'on' in {desc_path}: {desc.get('fp_contract_mode')!r}")
         if desc.get("cfg_enabled") is not True:
@@ -406,6 +415,7 @@ def assemble_pgo_release(
         "toolchain_digest": toolchain_digest,
         "builder_commit": builder_commit,
         "fp_contract_mode": "on",
+        "auto_init_flags": AUTO_INIT_FLAGS,
         "cfg_enabled": True,
         "license": PGO_LICENSE,
         "hot_targets": list(REQUIRED_HOT_TARGETS),
@@ -473,6 +483,8 @@ def verify_pgo_manifest(
         raise ValueError(f"pgo-metadata clang_version mismatch: {metadata.get('clang_version')!r} != {expected_clang_ver!r}")
     if metadata.get("toolchain_digest") != expected_toolchain_digest:
         raise ValueError("pgo-metadata toolchain_digest mismatch")
+    if metadata.get("auto_init_flags") != AUTO_INIT_FLAGS:
+        raise ValueError("pgo-metadata product auto-init flags mismatch")
     if metadata.get("fp_contract_mode") != "on":
         raise ValueError(f"pgo-metadata fp_contract_mode must be 'on' (got {metadata.get('fp_contract_mode')!r})")
     if metadata.get("cfg_enabled") is not True:
@@ -529,7 +541,9 @@ def verify_pgo_manifest(
     }
 
 
-def describe_profile(root: Path, arch: str, lock_path: Path) -> None:
+def describe_profile(root: Path, arch: str, lock_path: Path, auto_init_flags: str) -> None:
+    if auto_init_flags != AUTO_INIT_FLAGS:
+        raise ValueError("training product auto-init flags mismatch")
     if arch not in VALID_ARCHES:
         raise ValueError(f"Unknown profile architecture {arch}")
     lock = json.loads(lock_path.read_bytes())
@@ -546,6 +560,7 @@ def describe_profile(root: Path, arch: str, lock_path: Path) -> None:
         "sha256": sha256_file(profile), "clang_version": lock["clang_version"],
         "clang_full_version": lock["clang_full_version"], "llvm_commit": lock["llvm_commit"],
         "toolchain_digest": lock["image_digest"], "fp_contract_mode": "on", "cfg_enabled": True,
+        "auto_init_flags": auto_init_flags,
         "license": PGO_LICENSE, "hot_targets": list(REQUIRED_HOT_TARGETS),
         "upstream_commits": _validate_upstream_commits(rev["upstream_commits"]),
     })
@@ -556,6 +571,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_desc = sub.add_parser("describe", help="Describe a completed GPL Wine training run")
+    p_desc.add_argument("--auto-init-flags", required=True)
     p_desc.add_argument("--arch", required=True, choices=VALID_ARCHES)
     p_desc.add_argument("--toolchain-lock", required=True, type=Path)
     p_desc.add_argument("--dir", required=True, type=Path)
@@ -595,7 +611,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "describe":
-            describe_profile(args.dir, args.arch, args.toolchain_lock)
+            describe_profile(args.dir, args.arch, args.toolchain_lock, args.auto_init_flags)
             return 0
         if args.command == "decide":
             arches = [item.strip() for item in args.expected_archs.split(",") if item.strip()]

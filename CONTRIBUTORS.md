@@ -13,6 +13,8 @@
 - **OpenAI Codex**
   - **M0** — Optimized the LLVM host tools with ThinLTO, BOLT and mimalloc, verified LLD profile coverage for COFF and ThinLTO, and added recovery for interrupted toolchain releases.
   - **M2** — Implemented full GPL builds for stable and nightly, verified source mirrors and package contents, and added CI checks for uploads and retention.
+  - **M2d** — Built and tested a [DVB Teletext subset of ZVBI](docs/m2d.md) that excludes the GPL-2.0-only modules. Switched the static zlib provider to zlib-ng compatibility mode and verified CPU dispatch and compression on both Windows targets.
+  - **Product hardening** — Enabled zero initialization for eligible C and C++ automatic variables up to 64 bytes, checked the boundary in LLVM IR, and added PGO compatibility checks for the compiler flags and zlib-ng source.
   - **M3** — [Compared LTO configurations](docs/m3-lto.md), tuned ThinLTO imports, expanded synthetic PGO training for both CPU targets, and [extended Windows mpv support](docs/m3-player.md) with MuJS, libmpv and playback checks.
   - **WSL2** — Added [local nonfree build scripts](docs/wsl-nonfree.md) with product selection and PGO validation, and tested FDK-AAC, xHE-AAC and MPEG-H codec registration on both targets.
 

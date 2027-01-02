@@ -130,12 +130,22 @@ def main() -> int:
 
     copied_third_party = copy_third_party_notices(args.src_dir, args.out_dir)
     revisions = json.loads(args.revisions.read_text(encoding="utf-8"))
+    if "/zlib-ng/zlib-ng/" in revisions.get("repo_urls", {}).get("zlib", ""):
+        terms = args.out_dir / "LICENSES/third-party"
+        receipt = json.loads((terms / "zlib-NOTICE-zlib-ng.json").read_bytes())
+        if (receipt["archive"] != revisions["upstream_commits"]["zlib"]
+                or receipt["provider"] != "zlib-ng" or not receipt["compat"]
+                or not revisions["repo_urls"]["zlib"].endswith("/" + receipt["upstream"])
+                or not (terms / "zlib-LICENSE.md").stat().st_size):
+            raise ValueError("Invalid zlib-ng provider receipt or license")
     if revisions.get("profile") == "full":
         mandatory = {"vvenc-LICENSE.txt", "vvdec-LICENSE.txt", "lcevcdec-LICENSE.md", "lcevcdec-COPYING.txt"}
         if args.license == "nonfree":
             mandatory.update({"fdk-aac-NOTICE", "fdk-aac-NOTICE-xhe-aac", "mpeghdec-LICENSE.txt"})
         if "astc" in revisions.get("upstream_commits", {}):
             require_suite_notices(copied_third_party)
+        if "zvbi" in revisions.get("upstream_commits", {}):
+            mandatory.update({"zvbi-COPYING.md", "zvbi-NOTICE-teletext.json"})
         missing = mandatory.difference(copied_third_party)
         if missing:
             raise SystemExit(f"Missing mandatory verbatim notices: {sorted(missing)}")
@@ -202,6 +212,13 @@ def main() -> int:
         f"- **Source Availability Safeguard (GPLv3 §6(d)):** Corresponding source references remain maintained for as long as the corresponding binaries remain available (automated dated releases are pruned beyond the newest 14). If any third-party upstream commit link becomes unavailable (due to force-push, rename, or removal), open an issue at {repo_base}/issues to request the corresponding source snapshot for that release.",
         "",
     ]
+    if "zvbi" in revisions.get("upstream_commits", {}):
+        lines.extend([
+            "The modified ZVBI Teletext subset omits PDC and packet 8/30 modules. "
+            "Use the archive URL and SHA-256 from revisions.json with scripts.d/77-zvbi.sh "
+            "and scripts/zvbi_subset.py at the builder commit above. See LICENSES/third-party/"
+            "zvbi-NOTICE-teletext.json for dated changes and file hashes. Original terms "
+            "remain in zvbi-COPYING.md. The MIT builder license does not apply to ZVBI.", ""])
     if args.license == "gpl":
         lines.extend([
             "> Non-free components (`libfdk-aac`, `libfdk-xhe-aac`, `libmpeghdec`, `libnpp`, `decklink`, `libndi-newtek`) are intentionally excluded from this public GPLv3 release.",

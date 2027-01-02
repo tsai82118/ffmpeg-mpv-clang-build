@@ -12,13 +12,20 @@
 | M2d-6 來源與授權 | manifest 記錄來源、版本、授權及依賴。build-options.sh 收集原文，bundle_licenses.py 和 verify_build.py 核對必要聲明。另保留 GPLv3、SDK 及著色器驗證。 |
 | M2d-7 成品 | Wine 讀取 10 組 FFmpeg 清單及 buildconf。full_build.py 核對兩架構及 mpv 的音訊、視訊解碼器清單。Windows 可另外對受信任的本專案 ZIP 執行下列驗收。 |
 
-## 109 項對照的三個例外
+## 109 項對照與 ZVBI 局部驗收
 
-在 stable n9.1 的 x86-64-v3 配置中，106 項直接對應啟用的 CONFIG 欄位。其餘三項如下。
+先前 stable n9.1 的 x86-64-v3 完整建置有 106 項直接對應啟用的 CONFIG 欄位。新增 ZVBI 後預期為 107 項，仍待完整產品確認。另兩項如下。
 
 * Zstd 由 curl 使用。FFmpeg 沒有對應的直接 configure 開關。
 * TLS 採 OpenSSL，curl 使用 Windows 原生 CA。FFmpeg 的 Schannel 後端保持停用。
-* libzvbi 暫不納入。所檢查的 [上游授權說明](https://github.com/zapping-vbi/zvbi/blob/main/COPYING.md#L77-L81) 列出 GPL-2.0-only 的 PDC 和 packet-830 程式碼。未確立可與本套 GPLv3 組態共同散布的來源範圍前，保留明確的排除檢查。這會缺少 libzvbi_teletextdec。
+
+### DVB Teletext 字幕
+
+GPL full 限用 [ZVBI 0.2.47 原始封存](https://deb.debian.org/debian/pool/main/z/zvbi/zvbi_0.2.47.orig.tar.gz) 的裁剪版。以該封存的 COPYING.md 和各檔案聲明為準。專案通則 GPL-2+ 允許後續版本，src 通則為 LGPL-2+。另列的 DVB 標頭與 strptime 為 LGPL-2.1+，ure 為 MIT，videodev2k.h 為 GPL-2+ 或 BSD-3-Clause。packet-830 與 pdc 的四個檔案另限 GPL-2，禁止納入本套 GPLv3 產品。
+
+* 77-zvbi.sh 驗證封存收據。zvbi_subset.py 僅在臨時解包樹內依已審核雜湊裁剪，移除上述四檔及連帶引用，重建 libzvbi.h，再執行 autoreconf。保留一般頁面、網路識別及 VPS CNI。此私用靜態庫不提供 PDC 排程、8/30 本地時間事件或完整上游 SDK。
+* CI 核對建置清單、來源、產生標頭、43 個封存物件及其編譯依賴、定義和未定義符號。只安裝 libzvbi.a、libzvbi.h 和 zvbi-0.2.pc。套件內 LICENSES/third-party 保留 zvbi-COPYING.md 及 zvbi-NOTICE-teletext.json。依 revisions.json 的上游 URL、SHA-256 與建置 commit 可重現修改。MIT 僅適用於自研腳本，上游授權保持不變。
+* 本機兩架構以 n9.1 精簡 FFmpeg 通過靜態連結、CONFIG_LIBZVBI、CONFIG_LIBZVBI_TELETEXT_DECODER 及 libzvbi_teletextdec 註冊檢查。Wine 和 Windows 原生均將自製 MPEG-TS 中交替的第 100、101 頁解出七段指定文字與時間碼。此測試涵蓋 DVB Teletext 文字字幕，不涵蓋廣播接收設備或全部語系。
 
 ### Vulkan 與 SPIR-V
 

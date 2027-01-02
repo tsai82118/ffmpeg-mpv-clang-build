@@ -13,7 +13,7 @@ TABLES = "encoders decoders filters protocols demuxers muxers devices hwaccels b
 REQUIRED = {
     "encoders": "libwebp libwebp_anim libtheora libxvid libxavs2 libastcenc libopencore_amrnb libvo_amrwbenc libgsm libgsm_ms h264_mf h264_vaapi hap "
                 "apv_vulkan ffv1_vulkan prores_ks_vulkan",
-    "decoders": "libdavs2 libuavs3d libastcenc libopencore_amrnb libopencore_amrwb libgsm libgsm_ms h264_cuvid",
+    "decoders": "libdavs2 libuavs3d libastcenc libopencore_amrnb libopencore_amrwb libgsm libgsm_ms h264_cuvid libzvbi_teletextdec",
     "demuxers": "dvdvideo dash imf libopenmpt libmodplug libgme",
     "muxers": "webp",
     "devices": "openal",

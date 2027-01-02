@@ -82,6 +82,8 @@ def inspect_build(root, arch, stamp):
                     digest_exe = hashlib.file_digest(stream, "sha256").hexdigest()
                 require(digest_exe == report["SHA256"][binary].lower(), f"{name}: {binary} changed")
             if product == "ffmpeg":
+                require(report["WineSmoke"].get("SmokeTests", {}).get("teletext") == "7 exact DVB Teletext cues",
+                        f"{name}: missing Teletext decode proof")
                 registry = report["WineSmoke"].get("Registry") or {}
                 require(all(registry.get(t) for t in TABLES) and not missing(registry),
                         f"{name}: incomplete FFmpeg registry")

@@ -12,7 +12,6 @@ from urllib.request import urlopen
 
 import manifest_tool
 import pgo_release
-from target_policy import PGO_PACKAGES
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "tsai82118/ffmpeg-mpv-clang-build"
@@ -81,7 +80,7 @@ def profiles(mode, directory, lock, pins):
     if decision["should_pgo"]:
         return unavailable(decision["reason"])
     commits = load(metadata)["upstream_commits"]
-    for name in PGO_PACKAGES:
+    for name in pgo_release.REQUIRED_UPSTREAM_KEYS:
         if name == "mpv" and name not in pins:
             continue
         if commits[name] != pins[name]["commit"]:

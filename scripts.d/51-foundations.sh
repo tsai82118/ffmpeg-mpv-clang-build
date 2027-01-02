@@ -23,7 +23,20 @@ case "$PKG_NAME" in
             -DJPEGXL_ENABLE_OPENEXR=OFF -DJPEGXL_FORCE_SYSTEM_LCMS2=ON \
             -DJPEGXL_FORCE_SYSTEM_BROTLI=ON -DJPEGXL_FORCE_SYSTEM_HWY=ON
         ;;
-    libpng) cross_cmake -DPNG_SHARED=OFF -DPNG_STATIC=ON -DPNG_TESTS=OFF -DPNG_TOOLS=OFF ;;
+    libpng)
+        cross_cmake -DPNG_SHARED=OFF -DPNG_STATIC=ON -DPNG_TESTS=OFF -DPNG_TOOLS=OFF \
+            -DZLIB_ROOT="$PREFIX" -DZLIB_INCLUDE_DIR:PATH="$PREFIX/include" \
+            -DZLIB_LIBRARY_RELEASE:FILEPATH="$PREFIX/lib/libz.a"
+        grep -Fxq "ZLIB_INCLUDE_DIR:PATH=$PREFIX/include" "$BUILD_DIR/CMakeCache.txt"
+        grep -Fxq "ZLIB_LIBRARY_RELEASE:FILEPATH=$PREFIX/lib/libz.a" "$BUILD_DIR/CMakeCache.txt"
+        "$TARGET_ARCH-clang" -I"$PREFIX/include" -fsyntax-only -x c - <<'C'
+#include <zlib.h>
+#include <png.h>
+#if !defined(ZLIBNG_VERSION) || !PNG_ZLIB_VERNUM || PNG_ZLIB_VERNUM != ZLIB_VERNUM
+#error libpng must use the target zlib-ng compatibility header
+#endif
+C
+        ;;
     libopenjpeg)
         cross_cmake -DBUILD_CODEC=OFF -DBUILD_TESTING=OFF
         sed -i 's/-l-lpthread/-lpthread/g' "$PREFIX/lib/pkgconfig/libopenjp2.pc"

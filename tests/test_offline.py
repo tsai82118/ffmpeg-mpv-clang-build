@@ -863,6 +863,7 @@ class ComplianceAndResourceTests(unittest.TestCase):
             builder = "2" * 64
             msha = "3" * 64
             upstream = {k: "4" * 64 for k in pr.REQUIRED_UPSTREAM_KEYS}
+            upstream["zlib"] = json.loads((REPO_ROOT / "packages/manifest.json").read_bytes())["packages"]["zlib"]["sha256"]
             revs_common = {
                 "verification_complete": True,
                 "saved_utc": "2026-12-28T12:00:00Z",
@@ -893,6 +894,7 @@ class ComplianceAndResourceTests(unittest.TestCase):
                         "llvm_commit": "5" * 64,
                         "toolchain_digest": digest,
                         "fp_contract_mode": "on",
+                        "auto_init_flags": pr.AUTO_INIT_FLAGS,
                         "cfg_enabled": True,
                         "license": pr.PGO_LICENSE,
                         "hot_targets": list(pr.REQUIRED_HOT_TARGETS),
@@ -932,14 +934,18 @@ class ComplianceAndResourceTests(unittest.TestCase):
         rev = dict(profile="full", license="gpl", verification_complete=True,
                    clang_version=lock["clang_version"], toolchain_digest=lock["image_digest"],
                    upstream_commits={n: "a" * 40 for n in pr.REQUIRED_UPSTREAM_KEYS})
+        rev["upstream_commits"]["zlib"] = json.loads((REPO_ROOT / "packages/manifest.json").read_bytes())["packages"]["zlib"]["sha256"]
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             for arch in pr.VALID_ARCHES:
                 data = root / f"pgo-clang-{arch}.profdata"
                 data.write_bytes(arch.encode("ascii"))
                 (root / "revisions.json").write_text(json.dumps(rev))
-                pr.describe_profile(root, arch, lock_file)
+                pr.describe_profile(root, arch, lock_file, pr.AUTO_INIT_FLAGS)
+                with self.assertRaisesRegex(ValueError, "auto-init"):
+                    pr.describe_profile(root, arch, lock_file, "")
                 desc = json.loads((root / f"pgo-arch-{arch}.json").read_bytes())
+                self.assertEqual(desc["auto_init_flags"], pr.AUTO_INIT_FLAGS)
                 self.assertEqual(desc["license"], "gplv3-synthetic-lavfi")
                 self.assertEqual(desc["sha256"], pr.sha256_file(data))
                 self.assertEqual(desc["hot_targets"], list(pr.REQUIRED_HOT_TARGETS))
@@ -947,7 +953,19 @@ class ComplianceAndResourceTests(unittest.TestCase):
                                      ("verification_complete", False), ("toolchain_digest", "wrong")):
                     (root / "revisions.json").write_text(json.dumps({**rev, field: value}))
                     with self.assertRaises(ValueError):
-                        pr.describe_profile(root, arch, lock_file)
+                        pr.describe_profile(root, arch, lock_file, pr.AUTO_INIT_FLAGS)
+
+    def test_target_auto_init_policy(self):
+        import pgo_release as pr
+        engine = (SCRIPTS_DIR / "build-engine.sh").read_text()
+        self.assertIn(f'AUTO_INIT_FLAGS="{pr.AUTO_INIT_FLAGS}"', engine)
+        self.assertIn('--auto-init-flags="$AUTO_INIT_FLAGS"', engine)
+        self.assertIn('if [[ "$compiler" == as ]]; then init_flags=""; fi', engine)
+        wrapper = engine.split("<<CC_EOF")[1].split("CC_EOF")[0]
+        probe, normal = wrapper.split("else", 1)
+        self.assertNotIn("$init_flags", probe)
+        self.assertIn('OPT_FLAGS="-O3 -mguard=cf $init_flags"', normal)
+        self.assertEqual(normal.count("$init_flags"), 1)
 
     def test_thinlto_and_instrumentation(self):
         import target_policy as policy
@@ -1719,6 +1737,28 @@ class FullBuildTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 require_suite_notices(names - {name})
 
+    def test_teletext_subset_fail_closed(self):
+        import teletext_smoke as smoke
+        import zvbi_subset as z
+        for bad in [*z.EXCLUDED, "vbi_decode_teletext_8301_local_time",
+                    "vbi_decode_teletext_8302_pdc", "vbi_program_id"]:
+            self.assertRegex(bad, z.BAD)
+        with self.assertRaises(ValueError):
+            z.check_objects(["pdc.o"], "")
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            root = work / "src/zvbi"
+            (root / "src").mkdir(parents=True)
+            untouched = root / "src/pdc.c"
+            untouched.write_bytes(b"unknown release")
+            with self.assertRaisesRegex(ValueError, "unreviewed"):
+                z.prepare(root, work)
+            self.assertTrue(untouched.exists())
+            for status, output in [(0, ""), (0, smoke.TEXT), (1, smoke.TEXT)]:
+                with self.assertRaises(RuntimeError):
+                    smoke.check(work, lambda exe, args: subprocess.CompletedProcess(args, status, output, ""))
+            self.assertEqual((work / "teletext.ts").stat().st_size, 32 * 188)
+
     def test_suite_inventory_and_source_order(self):
         import ffmpeg_inventory as inv
         order = self.manifest["profiles"]["full"]
@@ -1727,12 +1767,15 @@ class FullBuildTests(unittest.TestCase):
         for key in ("libdvdnav libdvdread libbluray libudfread libva rubberband openal-soft "
                     "libwebp libtheora xvidcore davs2 xavs2 uavs3d astc libssh srt bzip2 xz-utils "
                     "libzstd opencore-amr vo-amrwbenc libgsm libopenmpt libmodplug game-music-emu "
-                    "libbs2b libmysofa snappy").split():
+                    "libbs2b libmysofa snappy zvbi").split():
             self.assertLess(order.index(key), order.index("ffmpeg"))
             self.assertNotIn(key, minimal)
         self.assertTrue({"libpsl", "nghttp2", "nghttp3", "ngtcp2", "libzstd", "brotli"}
                         <= set(packages["curl"]["depends"]))
-        self.assertNotIn("zvbi", packages)
+        import zvbi_subset as z
+        self.assertEqual(packages["zvbi"]["sha256"], z.ARCHIVE)
+        self.assertIn("zvbi", packages["ffmpeg"]["full_depends"])
+        self.assertIn("libzvbi_teletextdec", inv.REQUIRED["decoders"].split())
         self.assertEqual(inv.names("formats", " D. = Demux\n DE mov,mp4  Movie"), ["mov", "mp4"])
         self.assertEqual(inv.names("filters", " T. = timeline\n .. rubberband A->A"), ["rubberband"])
         self.assertEqual(inv.names("protocols", "Input:\n  srt\nOutput:\n  srt"), ["srt"])
@@ -2020,6 +2063,7 @@ class DistributionTests(unittest.TestCase):
                     report["WineSmoke"] = dict(Decoders=dict(V=["h264"], A=["aac"]))
                     if product == "ffmpeg":
                         from ffmpeg_inventory import TABLES, REQUIRED
+                        report["WineSmoke"]["SmokeTests"] = {"teletext": "7 exact DVB Teletext cues"}
                         report["WineSmoke"]["Registry"] = {t: REQUIRED.get(t, "sample").split() for t in TABLES}
                     if product == "mpv":
                         report["WineSmoke"]["Mpv"] = dict(MuJSPlayback=True, LuaAutoProfile=True, ClientInitialized=True)
@@ -2066,6 +2110,7 @@ class DistributionTests(unittest.TestCase):
         builder = "b" * 64
         digest = pgo.sha256_file(REPO_ROOT / "packages/manifest.json")
         commits = {key: "c" * 40 for key in pgo.REQUIRED_UPSTREAM_KEYS}
+        commits["zlib"] = json.loads((REPO_ROOT / "packages/manifest.json").read_bytes())["packages"]["zlib"]["sha256"]
         pin = dict(channel="stable", license="gpl", profile="full", manifest_sha256=digest,
                    packages={k: {"commit": v} for k, v in commits.items()})
         rev = dict(channel="stable", license="gpl", profile="full", manifest_sha256=digest,
@@ -2082,7 +2127,7 @@ class DistributionTests(unittest.TestCase):
                 self.source_fixture(pin, rev, arch, "run-1")
                 (folder / "revisions.json").write_text(json.dumps(rev))
                 (folder / f"pgo-clang-{arch}.profdata").write_bytes(arch.encode("ascii"))
-                pgo.describe_profile(folder, arch, REPO_ROOT / "toolchain.lock.json")
+                pgo.describe_profile(folder, arch, REPO_ROOT / "toolchain.lock.json", pgo.AUTO_INIT_FLAGS)
             (root / "pinned-manifest/stable.json").write_text(json.dumps(pin))
             with mock.patch.dict(os.environ, STAMP="run-1"), mock.patch("builtins.print"):
                 ci_pgo.assemble(root, root / "dist", lock, repo, builder, "stable")
@@ -2095,6 +2140,10 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(set(original["archives"]), {f"pgo-clang-{a}.profdata" for a in pgo.VALID_ARCHES})
             for change in (dict(hot_targets=["x265", "vmaf", "libplacebo", "ffmpeg", "mpv"]),
                            dict(hot_targets=list(pgo.REQUIRED_UPSTREAM_KEYS)),
+                           dict(auto_init_flags=None),
+                           dict(auto_init_flags=pgo.AUTO_INIT_FLAGS.replace("64", "128")),
+                           dict(upstream_commits=dict(commits, zlib="b" * 40)),
+                           dict(upstream_commits={k: v for k, v in commits.items() if k != "zlib"}),
                            dict(upstream_commits={k: v for k, v in commits.items() if k != "libjxl"})):
                 metadata.write_text(json.dumps({**original, **change}))
                 self.assertTrue(pgo.decide_pgo(**params)["should_pgo"])
@@ -2113,6 +2162,29 @@ class DistributionTests(unittest.TestCase):
             with mock.patch.dict(os.environ, STAMP="run-1"), self.assertRaisesRegex(ValueError, "training profile"):
                 ci_pgo.assemble(root, root / "dist", lock, repo, builder, "stable")
 
+    def test_zlib_provider_isolation(self):
+        import zlib_provider as provider
+        manifest = json.loads((REPO_ROOT / "packages/manifest.json").read_bytes())
+        zlib = manifest["packages"]["zlib"]
+        self.assertEqual(zlib["source_type"], "tarball")
+        self.assertIn("/zlib-ng/zlib-ng/", zlib["url"])
+        self.assertRegex(zlib["sha256"], r"^[a-f0-9]{64}$")
+        with tempfile.TemporaryDirectory() as td:
+            prefix = Path(td)
+            for rel in ("lib/libz.a", "include/zlib.h", "lib/libz-ng.a", "lib/libz.dll.a",
+                        "include/zlib-ng.h", "lib/pkgconfig/zlib-ng.pc", "bin/zlib1.dll"):
+                path = prefix / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+                with self.assertRaises(ValueError):
+                    provider.artifacts(prefix, clean=True)
+                if rel in ("lib/libz.a", "include/zlib.h"):
+                    provider.artifacts(prefix)
+                else:
+                    with self.assertRaises(ValueError):
+                        provider.artifacts(prefix)
+                path.unlink()
+
     def test_pgo_targets_match_full_manifest(self):
         import pgo_release as pgo
         import target_policy as policy
@@ -2121,7 +2193,7 @@ class DistributionTests(unittest.TestCase):
         libraries = {"libavcodec", "libavfilter", "libswscale", "libswresample"}
         manifest = json.loads((REPO_ROOT / "packages/manifest.json").read_bytes())
         self.assertTrue(packages.issubset(manifest["profiles"]["full"]))
-        self.assertCountEqual(pgo.REQUIRED_UPSTREAM_KEYS, packages)
+        self.assertCountEqual(pgo.REQUIRED_UPSTREAM_KEYS, packages | {"zlib"})
         self.assertCountEqual(pgo.REQUIRED_HOT_TARGETS, packages | libraries)
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "stages.tsv"

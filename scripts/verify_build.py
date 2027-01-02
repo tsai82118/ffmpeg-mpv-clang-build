@@ -511,8 +511,10 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
                     "--enable-nonfree", "--enable-libfdk-aac",
                     "--enable-libfdk-xhe-aac", "--enable-libmpeghdec",
                     "--enable-libnpp", "--enable-cuda-nvcc",
-                    "--enable-decklink", "--enable-libndi-newtek", "--enable-libzvbi",
+                    "--enable-decklink", "--enable-libndi-newtek",
                 ]
+                if not args.expect_suite:
+                    forbidden_flags.append("--enable-libzvbi")
                 leaked = [f for f in forbidden_flags if re.search(r"(?<!\S)" + re.escape(f) + r"(?!\S)", bc_text)]
                 if leaked:
                     raise RuntimeError(f"GPL license leak detected in ffmpeg.exe -buildconf: {', '.join(leaked)}")
@@ -653,6 +655,8 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
 
             if args.expect_suite:
                 from ffmpeg_inventory import capture, missing
+                from teletext_smoke import check
+                smoke_results["teletext"] = check(smoke_dir, run_exe)
                 inventory = capture(run_exe)
                 absent = missing(inventory)
                 if absent:
@@ -729,7 +733,7 @@ def run_wine_smoke(stage_dir: Path, args: argparse.Namespace) -> dict:
                 if rt.returncode != 0:
                     raise RuntimeError(f"Wine smoke test '{test_name}' failed ({rt.returncode}): {rt.stderr}")
                 smoke_results[test_name] = "PASS"
-            print(f"  [WINE SMOKE OK] Passed {len(smoke_results)} lavfi encode/decode/VMAF checks")
+            print(f"  [WINE SMOKE OK] Passed {len(smoke_results)} media checks")
 
         # 5. mpv.com check
         mpv_info: dict = {"Verified": False}
@@ -861,6 +865,14 @@ def main() -> int:
         stage_dir, source_type, tmp_ctx = resolve_stage_dir(raw_target, package=args.package)
         print(f"==> Verifying build at {stage_dir} (source={source_type})")
 
+        metadata = stage_dir / "revisions.json"
+        revisions = json.loads(metadata.read_bytes()) if metadata.is_file() else {}
+        revision = revisions.get("upstream_commits", {}).get("zvbi")
+        if args.expect_suite or revision is not None:
+            from zvbi_subset import verify
+            terms = stage_dir / "LICENSES" / "third-party"
+            verify(terms / "zvbi-NOTICE-teletext.json", terms / "zvbi-COPYING.md", revision)
+
         suite = None
         required_files: list[str] = []
         if args.package in ("combined", "ffmpeg"):
@@ -950,10 +962,12 @@ def main() -> int:
 
             if args.license == "gpl":
                 forbidden_cfg = [
-                    "CONFIG_NONFREE", "CONFIG_LIBFDK_AAC", "CONFIG_LIBZVBI",
+                    "CONFIG_NONFREE", "CONFIG_LIBFDK_AAC",
                     "CONFIG_LIBFDK_XHE_AAC", "CONFIG_LIBMPEGHDEC",
                     "CONFIG_LIBNPP", "CONFIG_DECKLINK", "CONFIG_CUDA_NVCC", "CONFIG_LIBNDI_NEWTEK",
                 ]
+                if not args.expect_suite:
+                    forbidden_cfg.append("CONFIG_LIBZVBI")
                 leaked_cfg = [k for k in forbidden_cfg if cfg.get(k) in {"yes", "1"}]
                 if leaked_cfg:
                     raise RuntimeError(f"GPL license leak detected in {args.config_mak}: {', '.join(leaked_cfg)}")
@@ -1012,7 +1026,7 @@ def main() -> int:
                     "vaapi cuvid mediafoundation libwebp libtheora libxvid libdavs2 "
                     "libxavs2 libuavs3d libastcenc libsrt libssh bzlib lzma libsnappy "
                     "libopencore_amrnb libopencore_amrwb libvo_amrwbenc libgsm libopenmpt "
-                    "libmodplug libgme libbs2b libmysofa libcurl_protocol").split())
+                    "libmodplug libgme libbs2b libmysofa libcurl_protocol libzvbi libzvbi_teletext_decoder").split())
             missing_cfg = []
             for key in required_cfg:
                 enabled = cfg.get(key) in {"yes", "1"}

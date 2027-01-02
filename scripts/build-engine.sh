@@ -445,7 +445,11 @@ exec "\$PROG" "\$@" \$FLAGS \$LTO_OPT \$LLD_GC \$SKIP_OPT
 LD_EOF
 chmod 755 "$BIN_DIR/${TARGET_ARCH}-ld"
 
+# Limit implicit zeroing to eligible complete objects of at most 64 bytes.
+AUTO_INIT_FLAGS="-ftrivial-auto-var-init=zero -ftrivial-auto-var-init-max-size=64"
 for compiler in clang++ g++ c++ clang gcc as; do
+    init_flags="$AUTO_INIT_FLAGS"
+    if [[ "$compiler" == as ]]; then init_flags=""; fi
     driver_mode=""
     extra_link=""
     use_ccache=1
@@ -472,7 +476,7 @@ OPT_FLAGS=""
 if [[ "\${CONF:-0}" == "1" ]]; then
     SKIP_OPT="-g0 -O0 -fno-lto -fno-data-sections -fno-function-sections"
 else
-    OPT_FLAGS="-O3 -mguard=cf"
+    OPT_FLAGS="-O3 -mguard=cf $init_flags"
     if [[ "\${GC:-1}" != "0" ]]; then
         CLANG_GC="-fdata-sections -ffunction-sections"
     fi
@@ -701,7 +705,7 @@ for line in "${STAGE_LINES[@]}"; do
     python3 -B "$SCRIPT_DIR/source_evidence.py" finish "$SOURCE_EVIDENCE" "$pkg" "$pkg_src"
     unset CI_LINK_METRICS CI_LINK_PHASE CI_LINK_TRACE
     sanitize_and_verify_pkgconfig "$pkg"
-    if [[ "$PROFILE" == full ]]; then
+    if [[ "$PROFILE" == full || "$pkg" == zlib ]]; then
         collect_notices "$pkg" "$pkg_src" "$NOTICE_DIR/$pkg"
     fi
     engine_phase_end
@@ -786,7 +790,7 @@ if [[ "$PGO_TRAIN" == 1 ]]; then
         --out-profdata "$OUT_DIR/pgo-clang-$GCC_ARCH.profdata" "${train_args[@]}"
     cp "$REVISIONS_JSON" "$OUT_DIR/"
     python3 -B "$SCRIPT_DIR/pgo_release.py" describe --dir "$OUT_DIR" \
-        --arch "$GCC_ARCH" --toolchain-lock "$REPO_ROOT/toolchain.lock.json"
+        --arch "$GCC_ARCH" --toolchain-lock "$REPO_ROOT/toolchain.lock.json" --auto-init-flags="$AUTO_INIT_FLAGS"
     engine_phase_end
     exit 0
 fi
