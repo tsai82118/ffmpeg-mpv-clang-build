@@ -11,6 +11,7 @@
   - M0 clean-room monorepo bootstrap, 2-stage Host Clang IR PGO split workflow (`resolve-inputs` -> `train-host-clang-pgo` -> `build-toolchain`), pinned `sccache v0.23.0` integration, OCI container packaging, clean-room script refactoring, and offline test suite
 
 - **OpenAI Codex**
+  - **M3** — Added dual-architecture PGO training and reuse, isolated profile generations, and native Teletext rendering checks.
   - **M0** — Optimized the LLVM host tools with ThinLTO, BOLT and mimalloc, verified LLD profile coverage for COFF and ThinLTO, and added recovery for interrupted toolchain releases.
   - **M2** — Implemented full GPL builds for stable and nightly, verified source mirrors and package contents, and added CI checks for uploads and retention.
   - **M2d** — Built and tested a [DVB Teletext subset of ZVBI](docs/m2d.md) that excludes the GPL-2.0-only modules. Switched the static zlib provider to zlib-ng compatibility mode and verified CPU dispatch and compression on both Windows targets.

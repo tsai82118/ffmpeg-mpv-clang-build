@@ -5,11 +5,9 @@ case "$1" in
     verify|publish) ;;
     *) exit 2 ;;
 esac
-if [[ "$TRAIN" == true ]]; then
-    exec python3 scripts/ci_pgo.py "$1"
-fi
+
 args=()
-if [[ "$PUBLISH" == true ]]; then args+=(--publish); fi
+args+=(--publish) # include same-run ZIPs in offline verification
 channels=$(jq -er '.[]' <<< "$CHANNELS")
 for channel in $channels; do
     case "$channel" in nightly|stable) ;; *) exit 2 ;; esac

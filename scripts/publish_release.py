@@ -135,9 +135,9 @@ def main():
     parser.add_argument("--pin", type=Path, required=True)
     parser.add_argument("--stamp", required=True)
     args = parser.parse_args()
-    require(os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+    require(os.environ["GITHUB_EVENT_NAME"] in ("schedule", "workflow_dispatch")
             and os.environ["GITHUB_REF"] == "refs/heads/main" and os.environ["PUBLISH"] == "true",
-            "publishing requires manual opt-in on main")
+            "publishing requires authorized main run")
     pin = json.loads(args.pin.read_bytes())
     require(pin["channel"] in ("nightly", "stable"), "unknown channel")
     builder = os.environ["GITHUB_SHA"]

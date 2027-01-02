@@ -147,7 +147,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--stamp", required=True)
-    parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--publish", "--stage-native", action="store_true")
     parser.add_argument("--arch", choices=ARCHES)
     parser.add_argument("--pin", type=Path)
     parser.add_argument("--builder")

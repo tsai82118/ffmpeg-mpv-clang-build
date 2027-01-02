@@ -1,0 +1,230 @@
+name: M3 channel
+on:
+  workflow_call:
+    inputs:
+      channel:
+        required: true
+        type: string
+      stamp:
+        required: true
+        type: string
+      force:
+        required: true
+        type: boolean
+      mode:
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+env:
+  CHANNEL: ${{ inputs.channel }}
+  STAMP: ${{ inputs.stamp }}
+  PGO_MODE: ${{ inputs.mode }}
+  M3_FULL: 'true'
+jobs:
+  pin:
+    runs-on: ubuntu-24.04
+    outputs:
+      decision: ${{ steps.restore.outputs.decision }}
+      cache_mib: ${{ steps.budget.outputs.cache_mib }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: budget
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/cache_policy.py budget
+      - id: restore
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          mkdir /tmp/pins
+          python3 -u scripts/manifest_tool.py resolve-commits --manifest packages/manifest.json \
+            --profile full --channel "$CHANNEL" --license gpl --out "/tmp/pins/$CHANNEL.json"
+          python3 scripts/ci_pgo.py restore
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pins-${{ inputs.channel }}
+          path: /tmp/pins
+          retention-days: 1
+          if-no-files-found: error
+
+  reuse:
+    needs: pin
+    if: needs.pin.outputs.decision == 'reuse'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy: &arches
+      fail-fast: false
+      matrix:
+        arch: [x86-64-v3, x86-64]
+    env:
+      PHASE: reuse
+      TRAIN: 'false'
+      CACHE_MIB: ${{ needs.pin.outputs.cache_mib }}
+      ARCH: ${{ matrix.arch }}
+    steps: &compile
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Identify build runner
+        run: python3 -B scripts/build_metrics.py runner
+      - name: Free unused SDK space
+        run: |
+          printf '%s\n' /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup |
+            xargs -P 2 -n 1 sudo rm -rf --
+          df -h /tmp
+      - uses: actions/download-artifact@v8
+        with:
+          name: pins-${{ inputs.channel }}
+          path: /tmp/pins
+      - uses: actions/download-artifact@v8
+        if: env.PHASE == 'build' && env.PGO_MODE != 'off'
+        with:
+          name: candidate-${{ inputs.channel }}
+          path: /tmp/pins/profiles
+      - name: Verify fresh pair before consuming
+        if: env.PHASE == 'build' && env.PGO_MODE != 'off'
+        run: python3 scripts/ci_pgo.py check
+      - uses: actions/cache/restore@v6
+        id: restore
+        if: env.TRAIN != 'true'
+        with:
+          path: /tmp/full-cache
+          key: full-${{ inputs.channel }}-${{ matrix.arch }}-${{ hashFiles('toolchain.lock.json', 'packages/manifest.json', 'scripts/build-engine.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            full-${{ inputs.channel }}-${{ matrix.arch }}-${{ hashFiles('toolchain.lock.json', 'packages/manifest.json', 'scripts/build-engine.sh') }}-
+      - name: Build, run Wine and recheck ZIPs
+        id: compile
+        run: bash scripts/m3-pass.sh
+      - name: Bound the combined C, Rust and Cargo cache
+        if: env.TRAIN != 'true' && steps.compile.outcome == 'success'
+        id: bound
+        run: |
+          python3 scripts/cache_policy.py bound /tmp/full-cache
+      - uses: actions/cache/save@v6
+        if: steps.bound.outputs.save == 'true' && steps.compile.outputs.stale != 'true'
+        with:
+          path: /tmp/full-cache
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.PHASE }}-${{ inputs.channel }}-${{ matrix.arch }}
+          path: /tmp/out/handoff
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  decide:
+    needs: [pin, reuse]
+    if: "!cancelled() && needs.pin.result == 'success' && needs.reuse.result != 'failure'"
+    runs-on: ubuntu-24.04
+    outputs:
+      decision: ${{ steps.select.outputs.decision }}
+    steps:
+      - uses: actions/download-artifact@v8
+        if: needs.pin.outputs.decision == 'reuse'
+        with:
+          pattern: reuse-${{ inputs.channel }}-*
+          path: /tmp/dist
+      - id: select
+        env:
+          DECISION: ${{ needs.pin.outputs.decision }}
+        run: |
+          if [[ "$DECISION" == reuse ]]; then
+            for arch in x86-64-v3 x86-64; do
+              dir="/tmp/dist/reuse-$CHANNEL-$arch"
+              if [[ -f "$dir/stale" ]]; then DECISION=train; else test -s "$dir/summary.json"; fi
+            done
+          fi
+          echo "decision=$DECISION" >> "$GITHUB_OUTPUT"
+
+  train:
+    needs: [pin, decide]
+    if: "!cancelled() && needs.decide.outputs.decision == 'train'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy: *arches
+    env:
+      PHASE: train
+      TRAIN: 'true'
+      CACHE_MIB: ${{ needs.pin.outputs.cache_mib }}
+      ARCH: ${{ matrix.arch }}
+    steps: *compile
+
+  pair:
+    needs: [train]
+    if: "!cancelled() && needs.train.result == 'success'"
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: pins-${{ inputs.channel }}
+          path: /tmp/pins
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: train-${{ inputs.channel }}-*
+          path: /tmp/train
+      - run: |
+          if [[ -d /tmp/pins/profiles ]]; then mv /tmp/pins/profiles /tmp/stale; fi
+          python3 scripts/ci_pgo.py assemble
+      - uses: actions/upload-artifact@v7
+        with:
+          name: candidate-${{ inputs.channel }}
+          path: /tmp/pins/profiles
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    needs: [pin, decide, pair]
+    if: "!cancelled() && (needs.pair.result == 'success' || needs.decide.outputs.decision == 'off')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy: *arches
+    env:
+      PHASE: build
+      TRAIN: 'false'
+      CACHE_MIB: ${{ needs.pin.outputs.cache_mib }}
+      ARCH: ${{ matrix.arch }}
+    steps: *compile
+
+  native:
+    needs: [decide, build]
+    if: "!cancelled() && (needs.build.result == 'success' || needs.decide.outputs.decision == 'reuse')"
+    runs-on: windows-2025
+    strategy: *arches
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.decide.outputs.decision == 'reuse' && 'reuse' || 'build' }}-${{ inputs.channel }}-${{ matrix.arch }}
+          path: products
+      - run: python scripts/native_pair.py products
+
+  verify:
+    needs: [native, decide]
+    if: "!cancelled() && needs.native.result == 'success'"
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: /tmp/dist
+      - env:
+          PHASE: ${{ needs.decide.outputs.decision == 'reuse' && 'reuse' || 'build' }}
+        run: |
+          mkdir /tmp/dist/pinned-manifest
+          cp "/tmp/dist/pins-$CHANNEL/$CHANNEL.json" /tmp/dist/pinned-manifest/
+          if [[ "$PHASE" == reuse ]]; then
+            for a in x86-64-v3 x86-64; do mv "/tmp/dist/reuse-$CHANNEL-$a" "/tmp/dist/build-$CHANNEL-$a"; done
+          fi
+          CHANNELS=$(jq -cn --arg c "$CHANNEL" '[$c]') bash scripts/ci-dist.sh verify

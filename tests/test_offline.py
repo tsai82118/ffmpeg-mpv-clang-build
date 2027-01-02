@@ -191,7 +191,7 @@ class RepoPolicyTests(unittest.TestCase):
         tmpl_files = sorted((REPO_ROOT / ".github" / "ISSUE_TEMPLATE").glob("*.yml"))
         self.assertEqual({p.name for p in wf_files}, {"build.yml", "check-updates.yml",
                                                       "m1-build.yml", "toolchain.yml", "toolchain-watch.yml",
-                                                      "measure-pgo.yml"})
+                                                      "measure-pgo.yml", "m3-channel.yml"})
 
         try:
             import yaml  # type: ignore
@@ -1966,9 +1966,9 @@ class FullBuildTests(unittest.TestCase):
             self.assertEqual(out.read_text().strip(), "cache_mib=0")
 
     def test_full_workflow_publish_and_smoke_gates(self):
-        wf = (REPO_ROOT / ".github/workflows/build.yml").read_text()
+        wf = "".join((REPO_ROOT / ".github/workflows" / name).read_text() for name in ("build.yml", "m3-channel.yml"))
         for phrase in ("--profile full", "actions/artifacts/", "always()", "inputs.publish",
-                       "github.ref == 'refs/heads/main'", "retention-days: 1", "full_build.py"):
+                       "github.ref == 'refs/heads/main'", "retention-days: 1", "m3-pass.sh"):
             self.assertIn(phrase, wf)
         engine = (SCRIPTS_DIR / "build-engine.sh").read_text()
         for flag in ("--mingw-prefix", "--expect-wave3", "--expect-curated-shaders",
@@ -2232,8 +2232,8 @@ class DistributionTests(unittest.TestCase):
             script = (SCRIPTS_DIR / filename).read_text(encoding="utf-8-sig")
             self.assertIn("libvpx-vp9", script)
             self.assertIn("--enable-libvpx", script)
-        wf = (REPO_ROOT / ".github/workflows/build.yml").read_text()
-        self.assertIn("inputs.pgo_training", wf)
+        wf = "".join((REPO_ROOT / ".github/workflows" / name).read_text() for name in ("build.yml", "m3-channel.yml"))
+        self.assertIn("inputs.force_pgo_retrain", wf)
         self.assertIn("needs.verify.result == 'success'", wf)
         self.assertIn("ci_pgo.py restore", wf)
         self.assertIn("ci-dist.sh publish", wf)

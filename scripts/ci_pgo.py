@@ -12,7 +12,8 @@ import tempfile
 import pgo_release as pgo
 from full_build import ARCHES, require
 from manifest_tool import sha256_file
-from publish_release import gh, pages, validate_upload
+from publish_release import gh
+from profile_store import policy, version, sources, restore, validate, promote, authorize
 
 TAG = "pgo-latest"
 API = "repos/{owner}/{repo}/releases"
@@ -23,25 +24,6 @@ def verify(root, lock, repo):
         stage_dir=root, sums_file=root / "SHA256SUMS-pgo.txt", metadata_file=root / "pgo-metadata.json",
         repo=repo, expected_clang_ver=lock["clang_version"], expected_toolchain_digest=lock["image_digest"],
     )
-
-
-def restore(dest, lock, repo):
-    if not any(row["tag_name"] == TAG and not row["draft"] for row in pages(API)):
-        print("[pgo] No public profile pair. Building without PGO.")
-        return
-    with tempfile.TemporaryDirectory() as tmp:
-        stage = Path(tmp)
-        gh("release", "download", TAG, "--dir", tmp, "--pattern", "pgo-metadata.json")
-        decision = pgo.decide_pgo(mode="auto", prev_metadata=stage / "pgo-metadata.json",
-                                  clang_version=lock["clang_version"], toolchain_digest=lock["image_digest"])
-        print("[pgo]", decision["reason"])
-        if decision["should_pgo"]:
-            print("[pgo] Skipping incompatible or expired profiles. Training requires an explicit request.")
-            return
-        gh("release", "download", TAG, "--dir", tmp, "--pattern", "pgo-clang-*.profdata",
-           "--pattern", "SHA256SUMS-pgo.txt")
-        verify(stage, lock, repo)
-        shutil.copytree(stage, dest)
 
 
 def assemble(dist, out, lock, repo, builder, channel):
@@ -64,44 +46,54 @@ def assemble(dist, out, lock, repo, builder, channel):
         date_tag=now.strftime("%Y%m%d"), built_utc=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
     )
     require(rc == 0, f"incomplete profile pair: {summary}")
-    print(verify(out, lock, repo))
+    path = out / "pgo-metadata.json"
+    meta = json.loads(path.read_bytes())
+    meta.update(channel=channel, version=version(channel), policy=policy(),
+                sources=sources(pin["packages"]), generation=os.environ["STAMP"])
+    path.write_text(json.dumps(meta, sort_keys=True) + "\n")
+    verify(out, lock, repo)
+    print("Both synthetic profiles verified", meta["archives"])
+
 
 
 def publish(stage, builder):
-    require(os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
-            and os.environ["GITHUB_REF"] == "refs/heads/main" and os.environ["PUBLISH"] == "true"
-            and os.environ["TRAIN"] == "true", "PGO release requires manual training on main")
-    release = next((r for r in pages(API) if r["tag_name"] == TAG), None)
-    if release is None:
-        gh("release", "create", TAG, "--draft", "--target", builder, "--title", "Windows PGO",
-           "--notes", pgo.PGO_LICENSE)
-        release = next(r for r in pages(API) if r["tag_name"] == TAG)
-    files = sorted(stage.iterdir())
-    metadata = stage / "pgo-metadata.json"
-    gh("release", "upload", TAG, "--clobber", *(f for f in files if f != metadata))
-    gh("release", "upload", TAG, "--clobber", metadata)
-    assets = pages(f"{API}/{int(release['id'])}/assets")
-    validate_upload(files, {a["name"]: a for a in assets})
-    gh("release", "edit", TAG, "--draft=false", "--latest=false")
+    authorize(os.environ, builder)
+    promote(stage, builder)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("restore", "verify", "publish"))
-    args = parser.parse_args()
+    parser.add_argument("action", choices=("restore", "assemble", "check", "publish"))
+    action = parser.parse_args().action
     lock = json.loads(Path("toolchain.lock.json").read_bytes())
-    repo = os.environ["GITHUB_REPOSITORY"]
-    if args.action == "restore":
-        restore(Path("/tmp/pins/profiles"), lock, repo)
-        return
-    channels = json.loads(os.environ["CHANNELS"])
-    require(channels in (["nightly"], ["stable"]), "train a single channel at a time")
+    repo, channel = os.environ["GITHUB_REPOSITORY"], os.environ["CHANNEL"]
+    pins = Path("/tmp/pins")
+    stage = pins / "profiles"
+    pin = json.loads((pins / f"{channel}.json").read_bytes())
     builder = os.environ["GITHUB_SHA"]
-    with tempfile.TemporaryDirectory() as tmp:
-        stage = Path(tmp)
-        assemble(Path("/tmp/dist"), stage, lock, repo, builder, channels[0])
-        if args.action == "publish":
-            publish(stage, builder)
+    if action == "restore":
+        if os.environ["PGO_MODE"] == "off":
+            decision = "off"
+        elif os.environ["FORCE"] == "true":
+            decision = "train"
+        else:
+            decision = "reuse" if restore(stage, lock, repo, channel, pin["packages"]) else "train"
+        print("PGO decision", channel, decision)
+        with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+            print("decision=" + decision, file=out)
+        return
+    if action == "assemble":
+        dist = Path("/tmp/train")
+        (dist / "pinned-manifest").mkdir()
+        shutil.copy2(pins / f"{channel}.json", dist / "pinned-manifest")
+        for arch in ARCHES:
+            (dist / f"train-{channel}-{arch}").rename(dist / f"build-{channel}-{arch}")
+        assemble(dist, stage, lock, repo, builder, channel)
+    meta = validate(stage, lock, repo, channel, pin["packages"], fresh=True)
+    require(meta["builder_commit"] == builder and meta["generation"] == os.environ["STAMP"],
+            "untrusted candidate provenance")
+    if action == "publish":
+        publish(stage, builder)
 
 
 if __name__ == "__main__":

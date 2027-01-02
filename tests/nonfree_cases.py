@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
+import json
 import subprocess
 import sys
 import tempfile
@@ -65,7 +66,7 @@ class NonfreeTests(unittest.TestCase):
 
     def test_missing_pgo(self):
         error = HTTPError("offline", 404, "absent", None, None)
-        with mock.patch.object(nf, "download", side_effect=error) as get:
+        with mock.patch.object(nf.profile_store, "download", side_effect=error) as get:
             self.assertFalse(nf.profiles("off", self.root, self.lock, {}))
             get.assert_not_called()
             self.assertFalse(nf.profiles("auto", self.root / "auto", self.lock, {}))
@@ -87,13 +88,23 @@ class NonfreeTests(unittest.TestCase):
                         archives={k: dict(sha256=sums[k], size_bytes=len(v)) for k, v in files.items()})
         files["SHA256SUMS-pgo.txt"] = "".join(f"{h}  {k}\n" for k, h in sums.items()).encode()
 
-        def fetch(path):
+        metadata.update(channel="nightly", version=nf.profile_store.version("nightly"),
+                        sources=dict(metadata["upstream_commits"]), policy=nf.profile_store.policy(),
+                        generation="test")
+        files["revisions-pgo.json"] = json.dumps(dict(channel="nightly", license="gpl", profile="full",
+            repo_sha=metadata["builder_commit"], upstream_commits=metadata["sources"])).encode()
+
+        def fetch(stage, channel):
+            for name in nf.profile_store.FILES:
+                save_asset(stage / name)
+
+        def save_asset(path):
             if path.name == "pgo-metadata.json":
                 nf.save(path, metadata)
             else:
                 path.write_bytes(files[path.name])
 
-        with mock.patch.object(nf, "download", fetch):
+        with mock.patch.object(nf.profile_store, "download", fetch), mock.patch.object(nf.profile_store, "ahead", side_effect=ValueError):
             self.assertTrue(nf.profiles("required", self.root / "ok", self.lock, pins))
             stale = dict(pins, zlib={"commit": "b" * 40})
             self.assertFalse(nf.profiles("auto", self.root / "stale", self.lock, stale))
@@ -102,8 +113,9 @@ class NonfreeTests(unittest.TestCase):
             del pins["mpv"]
             self.assertTrue(nf.profiles("auto", self.root / "ffmpeg", self.lock, pins))
             files["pgo-clang-x86-64.profdata"] = b"corrupt"
+            self.assertFalse(nf.profiles("auto", self.root / "bad", self.lock, pins))
             with self.assertRaises(ValueError):
-                nf.profiles("auto", self.root / "bad", self.lock, pins)
+                nf.profiles("required", self.root / "bad", self.lock, pins)
 
     def test_nonfree_notices(self):
         src, dest = self.root / "src", self.root / "stage"

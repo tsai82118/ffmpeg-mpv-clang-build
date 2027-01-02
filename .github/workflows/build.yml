@@ -9,20 +9,24 @@ on:
         type: choice
         options: [nightly, stable, both]
         default: nightly
-      pgo_training:
-        description: Train only synthetic PGO profiles for a single channel
+      force_pgo_retrain:
+        description: Ignore public profiles and train this pair
         type: boolean
         default: false
+      pgo_mode:
+        description: Off explicitly tests ThinLTO only, without publication
+        type: choice
+        options: [auto, 'off']
+        default: auto
       publish:
-        description: Publish verified builds or the trained profile pair from main
+        description: Publish verified main generations
         type: boolean
         default: false
+  schedule:
+    - cron: '25 3 * * *'
 
 permissions:
   contents: read
-
-env:
-  TRAIN: ${{ inputs.pgo_training || false }}
 
 concurrency:
   group: full-${{ github.ref }}
@@ -30,153 +34,48 @@ concurrency:
 
 jobs:
   resolve:
-    permissions:
-      contents: read
-      actions: read
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[verify-full]')
+    if: github.event_name != 'push' || contains(github.event.head_commit.message, '[verify-full]')
     runs-on: ubuntu-24.04
     outputs:
-      cache_mib: ${{ steps.budget.outputs.cache_mib }}
       channels: ${{ steps.meta.outputs.channels }}
       stamp: ${{ steps.meta.outputs.stamp }}
       publish: ${{ steps.meta.outputs.publish }}
     steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - id: budget
-        name: Reserve repository cache capacity
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/cache_policy.py budget
       - id: meta
-        name: Pin both products and shared dependencies once per channel
         env:
-          CHANNEL: ${{ inputs.channel || 'both' }}
-          PUBLISH: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish }}
+          CHANNEL: ${{ inputs.channel || (github.event_name == 'schedule' && 'nightly') || 'stable' }}
+          PUBLISH: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish && inputs.pgo_mode != 'off')) }}
         run: |
-          set -euo pipefail
           case "$CHANNEL" in
             both) channels=(nightly stable) ;;
             nightly|stable) channels=("$CHANNEL") ;;
             *) exit 2 ;;
           esac
-          if [[ "$TRAIN" == true && "$CHANNEL" == both ]]; then
-            echo "Training needs a single source channel" >&2
-            exit 2
-          fi
-          mkdir /tmp/pins
-          for channel in "${channels[@]}"; do
-            python3 -u scripts/manifest_tool.py resolve-commits --manifest packages/manifest.json \
-              --profile full --channel "$channel" --license gpl --out "/tmp/pins/$channel.json"
-          done
           {
             echo "channels=$(jq -cn --args '$ARGS.positional' "${channels[@]}")"
             echo "stamp=$(date -u +%Y%m%d-%H%M%S)-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
             echo "publish=$PUBLISH"
           } >> "$GITHUB_OUTPUT"
-      - name: Verify and pin a compatible PGO pair when available
-        if: "!inputs.pgo_training"
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci_pgo.py restore
-      - uses: actions/upload-artifact@v7
-        with:
-          name: pinned-manifest
-          path: /tmp/pins
-          if-no-files-found: error
-          retention-days: 1
 
-  build:
+  verify:
     needs: resolve
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
         channel: ${{ fromJSON(needs.resolve.outputs.channels) }}
-        arch: [x86-64-v3, x86-64]
-    env:
-      CACHE_MIB: ${{ needs.resolve.outputs.cache_mib }}
-      ARCH: ${{ matrix.arch }}
-      CHANNEL: ${{ matrix.channel }}
-      STAMP: ${{ needs.resolve.outputs.stamp }}
-      PUBLISH: ${{ needs.resolve.outputs.publish }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Identify build runner
-        run: python3 -B scripts/build_metrics.py runner
-      - name: Free unused SDK space
-        run: |
-          printf '%s\n' /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup |
-            xargs -P 2 -n 1 sudo rm -rf --
-          df -h /tmp
-      - uses: actions/download-artifact@v8
-        with:
-          name: pinned-manifest
-          path: /tmp/pins
-      - uses: actions/cache/restore@v6
-        id: restore
-        with:
-          path: /tmp/full-cache
-          key: full-${{ matrix.channel }}-${{ matrix.arch }}-${{ hashFiles('toolchain.lock.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            full-${{ matrix.channel }}-${{ matrix.arch }}-${{ hashFiles('toolchain.lock.json') }}-
-      - name: Build, run Wine and recheck ZIPs
-        id: compile
-        run: bash scripts/ci-full.sh
-      - name: Bound the combined C, Rust and Cargo cache
-        if: "!cancelled() && steps.compile.outcome != 'skipped'"
-        id: bound
-        run: |
-          python3 scripts/cache_policy.py bound /tmp/full-cache
-      - uses: actions/cache/save@v6
-        if: "!cancelled() && steps.bound.outputs.save == 'true'"
-        with:
-          path: /tmp/full-cache
-          key: ${{ steps.restore.outputs.cache-primary-key }}
-      - name: Stage only the architecture profile and its provenance
-        if: inputs.pgo_training
-        run: |
-          mkdir /tmp/out/handoff
-          cd /tmp/out
-          cp "pgo-clang-$ARCH.profdata" "pgo-arch-$ARCH.json" revisions.json handoff/
-      - name: Check packaged revisions and full runtime reports
-        if: "!inputs.pgo_training"
-        run: |
-          args=()
-          if [[ "$PUBLISH" == true ]]; then args+=(--publish); fi
-          python3 scripts/full_build.py --root /tmp/out --arch "$ARCH" --stamp "$STAMP" "${args[@]}"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: build-${{ matrix.channel }}-${{ matrix.arch }}
-          path: /tmp/out/handoff
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-
-  verify:
-    needs: [resolve, build]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          path: /tmp/dist
-      - name: Compare both architectures with pinned inputs
-        env:
-          CHANNELS: ${{ needs.resolve.outputs.channels }}
-          STAMP: ${{ needs.resolve.outputs.stamp }}
-          PUBLISH: ${{ needs.resolve.outputs.publish }}
-        run: bash scripts/ci-dist.sh verify
+    uses: ./.github/workflows/m3-channel.yml
+    with:
+      channel: ${{ matrix.channel }}
+      stamp: ${{ needs.resolve.outputs.stamp }}
+      force: ${{ inputs.force_pgo_retrain || github.event_name == 'push' }}
+      mode: ${{ inputs.pgo_mode || 'auto' }}
 
   publish:
-    needs: [resolve, build, verify]
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish && needs.verify.result == 'success'
+    needs: [resolve, verify]
+    if: github.repository == 'tsai82118/ffmpeg-mpv-clang-build' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' && needs.resolve.outputs.publish == 'true' && needs.verify.result == 'success'
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -193,10 +92,51 @@ jobs:
           CHANNELS: ${{ needs.resolve.outputs.channels }}
           STAMP: ${{ needs.resolve.outputs.stamp }}
           PUBLISH: ${{ needs.resolve.outputs.publish }}
-        run: bash scripts/ci-dist.sh publish
+        run: |
+          mkdir /tmp/dist/pinned-manifest
+          cp /tmp/dist/pins-*/*.json /tmp/dist/pinned-manifest/
+          for channel in $(jq -r '.[]' <<< "$CHANNELS"); do
+            for arch in x86-64-v3 x86-64; do
+              if [[ ! -d /tmp/dist/build-$channel-$arch ]]; then
+                mv "/tmp/dist/reuse-$channel-$arch" "/tmp/dist/build-$channel-$arch"
+              fi
+            done
+          done
+          bash scripts/ci-dist.sh publish
+
+  profiles:
+    needs: [resolve, verify, publish]
+    if: github.repository == 'tsai82118/ffmpeg-mpv-clang-build' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' && needs.resolve.outputs.publish == 'true' && needs.verify.result == 'success' && needs.publish.result == 'success'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: /tmp/dist
+      - name: Promote only fresh pairs from this verified run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          VERIFIED: ${{ needs.verify.result }}
+          PUBLISH: ${{ needs.resolve.outputs.publish }}
+          STAMP: ${{ needs.resolve.outputs.stamp }}
+        run: |
+          shopt -s nullglob
+          for pair in /tmp/dist/candidate-*; do
+            export CHANNEL="${pair##*candidate-}"
+            mkdir /tmp/pins
+            cp "/tmp/dist/pins-$CHANNEL/$CHANNEL.json" /tmp/pins/
+            cp -R "$pair" /tmp/pins/profiles
+            python3 scripts/ci_pgo.py publish
+            mv /tmp/pins "/tmp/verified-$CHANNEL"
+          done
 
   cleanup:
-    needs: [resolve, build, verify, publish]
+    needs: [resolve, verify, publish, profiles]
     if: always() && needs.resolve.result != 'skipped'
     permissions:
       actions: write
@@ -212,7 +152,7 @@ jobs:
         run: |
           set -euo pipefail
           ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
-            --jq '.artifacts[] | select(.name == "pinned-manifest" or (.name | startswith("build-"))) | .id')
+            --jq '.artifacts[] | select(.name | test("^(pins|train|candidate|reuse|build)-")) | .id')
           for id in $ids; do
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
           done

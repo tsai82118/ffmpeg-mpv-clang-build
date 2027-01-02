@@ -495,7 +495,11 @@ else
         case " \$* " in
             *win32-console-wrapper.c*|*mpv.com*|*" -nodefaultlibs "*)
                 TARGET_OPTS+=(-fno-profile-generate) ;;
-            *) TARGET_OPTS+=(-ffp-contract=on "\$CI_PGO_CLANG_FLAGS") ;;
+            *)
+                TARGET_OPTS+=(-ffp-contract=on "\$CI_PGO_CLANG_FLAGS")
+                if [[ "\$CI_PGO_CLANG_FLAGS" == -fprofile-use=* && " \$* " == *" -c "* ]]; then
+                    : > "$WORK_DIR/pgo-used-\$CI_PGO_STAGE"
+                fi ;;
         esac
     fi
 fi
@@ -793,6 +797,14 @@ if [[ "$PGO_TRAIN" == 1 ]]; then
         --arch "$GCC_ARCH" --toolchain-lock "$REPO_ROOT/toolchain.lock.json" --auto-init-flags="$AUTO_INIT_FLAGS"
     engine_phase_end
     exit 0
+fi
+
+if [[ "$OPT_PROFILE" == pgo ]]; then
+    for target in ${PGO_PACKAGES//,/ }; do
+        [[ -f "$WORK_DIR/pgo-used-$target" ]] || { echo "No profile-use compile for $target" >&2; exit 1; }
+    done
+    log "Profile-use compile argv confirmed for $PGO_PACKAGES"
+    sha256sum "$PGO_DIR/pgo-clang-$GCC_ARCH.profdata"
 fi
 
 # Package independent ZIP archives + sidecar revisions.json + SHA256SUMS.txt.

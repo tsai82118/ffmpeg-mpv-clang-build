@@ -7,7 +7,7 @@ digest="$(jq -er .image_digest toolchain.lock.json)"
 mkdir -p /tmp/{work,out,full-cache/{ccache,sccache,cargo}}
 args=()
 limits=()
-if [[ "${M3_MEASURE:-false}" == true ]]; then
+if [[ "${M3_MEASURE:-false}" == true || "${M3_FULL:-false}" == true ]]; then
     # Leave 2 GiB for the host. Limit the container to 6 GiB additional swap.
     ram_mib=$(awk '/^MemTotal:/ {print int($2/1024)-2048}' /proc/meminfo)
     (( ram_mib >= 8192 )) || { echo "Insufficient RAM for full PGO measurement" >&2; exit 1; }
@@ -16,8 +16,13 @@ if [[ "${M3_MEASURE:-false}" == true ]]; then
 fi
 if [[ "${TRAIN:-false}" == true ]]; then
     args+=(--pgo-train)
+elif [[ "${M3_FULL:-false}" == true && "${PGO_MODE:-}" == off ]]; then
+    echo "[M3] manual ThinLTO only"
 elif [[ -f /tmp/pins/profiles/pgo-metadata.json ]]; then
     args+=(--pgo-dir /pins/profiles)
+elif [[ "${M3_FULL:-false}" == true ]]; then
+    echo "Missing required PGO pair" >&2
+    exit 1
 fi
 python3 -u scripts/build_diagnostics.py run "full-$ARCH" \
     docker run --rm "${limits[@]}" \

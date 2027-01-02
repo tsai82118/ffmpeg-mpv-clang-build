@@ -45,7 +45,7 @@ stage_options() {
     local name="$1"
     export CI_PGO_CLANG_FLAGS=""
     if [[ -n "$PGO_FLAG" && ",$PGO_PACKAGES," == *",$name,"* ]]; then
-        export CI_PGO_CLANG_FLAGS="$PGO_FLAG"
+        export CI_PGO_CLANG_FLAGS="$PGO_FLAG" CI_PGO_STAGE="$name"
     fi
     case "$name" in
         ffmpeg|mpv)

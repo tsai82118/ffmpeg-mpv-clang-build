@@ -7,8 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from urllib.error import HTTPError
-from urllib.request import urlopen
+import profile_store
 
 import manifest_tool
 import pgo_release
@@ -46,54 +45,15 @@ def compose(path, channel, product):
                                            channel=channel, repo_root=ROOT)[2]
 
 
-def download(path):
-    url = f"https://github.com/{REPO}/releases/download/pgo-latest/{path.name}"
-    remaining = (512 if path.suffix == ".profdata" else 2) * 1024**2
-    with urlopen(url, timeout=90) as response, path.open("xb") as dest:
-        while chunk := response.read(1024**2):
-            remaining -= len(chunk)
-            if remaining < 0:
-                raise ValueError(f"Oversize PGO asset {path.name}")
-            dest.write(chunk)
-
-
-def profiles(mode, directory, lock, pins):
-    def unavailable(reason):
-        if mode == "required":
-            raise ValueError(f"PGO required: {reason}")
-        print(f"ThinLTO without target PGO ({reason})", flush=True)
-        return False
-
+def profiles(mode, directory, lock, pins, channel="nightly"):
     if mode == "off":
-        return unavailable("disabled")
-    directory.mkdir()
-    metadata = directory / "pgo-metadata.json"
-    try:
-        download(metadata)
-    except HTTPError as exc:
-        if exc.code != 404:
-            raise
-        return unavailable("pgo-latest metadata not published")
-    version, digest = lock["clang_version"], lock["image_digest"]
-    decision = pgo_release.decide_pgo(mode="auto", prev_metadata=metadata,
-                                      clang_version=version, toolchain_digest=digest)
-    if decision["should_pgo"]:
-        return unavailable(decision["reason"])
-    commits = load(metadata)["upstream_commits"]
-    for name in pgo_release.REQUIRED_UPSTREAM_KEYS:
-        if name == "mpv" and name not in pins:
-            continue
-        if commits[name] != pins[name]["commit"]:
-            return unavailable(f"source differs for {name}")
-    sums = directory / "SHA256SUMS-pgo.txt"
-    download(sums)
-    for arch in pgo_release.VALID_ARCHES:
-        download(directory / f"pgo-clang-{arch}.profdata")
-    pgo_release.verify_pgo_manifest(stage_dir=directory, sums_file=sums, metadata_file=metadata,
-                                    repo=REPO, expected_clang_ver=version,
-                                    expected_toolchain_digest=digest)
-    print("Verified both pgo-latest profiles", flush=True)
-    return True
+        return False
+    if profile_store.restore(directory, lock, REPO, channel, pins, local=True):
+        return True
+    if mode == "required":
+        raise ValueError("PGO required but no valid matching pair")
+    print("WARNING: using ThinLTO without PGO", file=sys.stderr)
+    return False
 
 
 def inside(args, lock):
@@ -106,7 +66,7 @@ def inside(args, lock):
                     "resolve-commits", *options, "--repo-root", str(ROOT), "--out", str(pinned)],
                    check=True)
     profile_dir = Path("/work/profiles")
-    use = profiles(args.pgo, profile_dir, lock, load(pinned)["packages"])
+    use = profiles(args.pgo, profile_dir, lock, load(pinned)["packages"], args.channel)
     save(Path("/out/plan.json"), dict(product=args.product, channel=args.channel, arch=args.arch,
                                       image=lock["image_digest"], repo_sha=args.inside,
                                       pgo_metadata=load(profile_dir / "pgo-metadata.json") if use else None))
