@@ -23,7 +23,7 @@
 
 FFmpeg、ffprobe、ffplay 和 mpv 在最終連結時採用 `-import-instr-limit=40`、`-import-hot-multiplier=50` 和 `-import-cold-multiplier=0.0`。一般直接呼叫的匯入預算是 40 條 LLVM IR 指令，熱呼叫是 2,000 條，冷呼叫是 0 條。[LLVM 的匯入規則](https://github.com/llvm/llvm-project/blob/main/llvm/lib/Transforms/IPO/FunctionImport.cpp) 仍允許 `alwaysinline` 等例外。這組設定旨在限制程式碼膨脹並保留熱路徑的最佳化空間。
 
-目標端 PGO 涵蓋 **14 個建置階段**，包括 SVT-AV1、libaom、libvpx、x265、x264、libjxl、libopus、libass、zimg、libsoxr、VMAF、libplacebo、FFmpeg 和 mpv。FFmpeg 內的 libavfilter、libavcodec、libswscale 和 libswresample 共用 FFmpeg 的來源版本。18 個合成案例涵蓋軟體編解碼、重度 CPU 濾鏡、ASS 繪製、縮放、音訊重取樣、探測及播放。每個案例都須成功並產生非空計數檔，才能合併該架構的資料。
+目標端 PGO 涵蓋 **19 個建置階段**，包括 SVT-AV1、libaom、libvpx、x265、x264、libjxl、libopus、libass、zimg、libsoxr、VMAF、libplacebo、dav1d、HarfBuzz、FreeType、LAME、libwebp、FFmpeg 和 mpv。FFmpeg 內的 libavfilter、libavcodec、libswscale 和 libswresample 共用 FFmpeg 的來源版本。22 個合成案例涵蓋軟體編解碼、重度 CPU 濾鏡、ASS 繪製、縮放、音訊重取樣、探測及播放。每個案例都須成功並產生非空計數檔，才能合併該架構的資料。
 
 **新版 M0 的完整產品 PGO 尚待驗收。** [M3 回用及刷新流程](docs/m3-profiles.md) 先驗證完整雙架構資料，失效時在同一輪重訓。nightly 用未滿七天的 `pgo-latest`，stable 用版本與來源完全匹配的 `pgo-stable`。手動指定不相容的 `--pgo-dir` 會報錯。[歷史實測報告](docs/m3-lto.md) 保留原先 15 組冷建置、30 個 ZIP 與同機編解碼量測，尚無新配置的效能或體積數據。
 

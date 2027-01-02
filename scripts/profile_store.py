@@ -12,6 +12,7 @@ from urllib.request import urlopen
 from http.client import HTTPException
 
 import pgo_release as pgo
+import pgo_coverage
 from full_build import require
 from publish_release import gh, pages, validate_upload
 from target_policy import THINLTO_IMPORT_FLAGS
@@ -30,7 +31,7 @@ def version(channel):
 
 def policy():
     paths = [ROOT / "packages/manifest.json", *(ROOT / "scripts" / name for name in
-             ("pgo_train.py", "target_policy.py", "build-engine.sh", "build-options.sh")),
+             ("pgo_train.py", "pgo_coverage.py", "pgo_diagnostics.py", "target_policy.py", "build-engine.sh", "build-options.sh")),
              *sorted((ROOT / "scripts.d").glob("*.sh"))]
     return dict(imports=list(THINLTO_IMPORT_FLAGS), training="full-gpl-synthetic",
                 inputs={p.name: pgo.sha256_file(p) for p in paths})
@@ -74,6 +75,13 @@ def validate(stage, lock, repo, channel, pins, fresh=False, local=False):
     require(m["channel"] == channel and m["version"] == version(channel)
             and m["policy"] == policy() and m["hot_targets"] == list(pgo.REQUIRED_HOT_TARGETS),
             "different PGO channel, source policy or workload")
+    require(set(m["coverage"]) == set(pgo.VALID_ARCHES), "missing architecture coverage")
+    for arch, proof in m["coverage"].items():
+        pgo_coverage.verify(proof["counters"])
+        require(proof["sha256"] == m["archives"][f"pgo-clang-{arch}.profdata"]["sha256"]
+                and len(proof["seconds"]) == 22
+                and all(type(t) in (float, int) and 0 <= t < 86400 for t in proof["seconds"]),
+                "unbound workload evidence")
     age = (datetime.now(timezone.utc) - pgo._parse_utc(m["built_utc"])).total_seconds()
     require(age >= 0 and (channel == "stable" or age < 7 * 86400), "expired or future profile")
     rev = json.loads((stage / "revisions-pgo.json").read_bytes())

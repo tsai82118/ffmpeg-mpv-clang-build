@@ -485,23 +485,32 @@ else
     fi
 fi
 TARGET_OPTS=()
-if [[ "\${CONF:-0}" == 1 ]]; then
-    # Link probes against instrumented static archives need the profile runtime.
-    if [[ "\${CI_PGO_CLANG_FLAGS:-}" == -fprofile-generate && " \$* " != *" -c "* ]]; then
-        TARGET_OPTS+=(-fprofile-generate)
+driver_link=1
+if [[ "\$#" == 1 && "\$1" == -v ]]; then driver_link=0; fi
+defaults=1
+for arg in "\$@"; do
+    case "\$arg" in
+        -c|-E|-S|-M|-MM|-fsyntax-only|-emit-llvm|--version|-version|-dump*|-print*|--print*|--help*|-r|-###)
+            driver_link=0 ;;
+        -nostdlib|-nodefaultlibs|-nolibc|*win32-console-wrapper.c*|*mpv.com*)
+            defaults=0 ;;
+    esac
+done
+if [[ "\${CONF:-0}" != 1 && -n "\${CI_PGO_CLANG_FLAGS:-}" ]]; then
+    if [[ "\$defaults" == 0 ]]; then
+        TARGET_OPTS+=(-fno-profile-generate)
+    else
+        TARGET_OPTS+=(-ffp-contract=on "\$CI_PGO_CLANG_FLAGS")
+        if [[ "\$CI_PGO_CLANG_FLAGS" == -fprofile-use=* && " \$* " == *" -c "* ]]; then
+            : > "$WORK_DIR/pgo-used-\$CI_PGO_STAGE"
+        fi
     fi
-else
-    if [[ -n "\${CI_PGO_CLANG_FLAGS:-}" ]]; then
-        case " \$* " in
-            *win32-console-wrapper.c*|*mpv.com*|*" -nodefaultlibs "*)
-                TARGET_OPTS+=(-fno-profile-generate) ;;
-            *)
-                TARGET_OPTS+=(-ffp-contract=on "\$CI_PGO_CLANG_FLAGS")
-                if [[ "\$CI_PGO_CLANG_FLAGS" == -fprofile-use=* && " \$* " == *" -c "* ]]; then
-                    : > "$WORK_DIR/pgo-used-\$CI_PGO_STAGE"
-                fi ;;
-        esac
-    fi
+fi
+# Non-instrumented consumers may still pull instrumented members from lib*.a.
+# Resolve only referenced runtime symbols, without instrumenting the consumer.
+if [[ "\${CI_PGO_TRAIN:-0}" == 1 && "\$driver_link" == 1 && "\$defaults" == 1 &&
+      ( "\${CONF:-0}" == 1 || -z "\${CI_PGO_CLANG_FLAGS:-}" ) ]]; then
+    TARGET_OPTS+=(-lclang_rt.profile)
 fi
 if [[ "${use_ccache}" == "1" && "\${CONF:-0}" != "1" && "\${CCACHE_DISABLE:-0}" != "1" && -n "${CCACHE_BIN}" ]]; then
     exec "${CCACHE_BIN}" "\$PROG" \$LTO_FLAGS \$ARCH_FLAGS "\$@" \$FLAGS \$OPT_FLAGS \$CLANG_GC ${extra_link} \$SKIP_OPT "\${TARGET_OPTS[@]}"
@@ -654,7 +663,10 @@ record_source_patch() {
 }
 export -f record_source_patch
 PGO_PACKAGES=""
+export CI_PGO_TRAIN="$PGO_TRAIN"
 if [[ "$PGO_TRAIN" == 1 ]]; then
+    # Only pgo_train.py overrides this path with per-workload raw filenames.
+    export LLVM_PROFILE_FILE="probe-%p-%m.profraw"
     OPT_PROFILE=train
     PGO_FLAG=-fprofile-generate
     if [[ "$GCC_ARCH" == x86-64-v3 ]]; then
@@ -789,7 +801,7 @@ if [[ "$PGO_TRAIN" == 1 ]]; then
     cp "$STAGE_FFMPEG"/{ffmpeg,ffprobe}.exe "$STAGE_MPV/mpv.exe" "$WORK_DIR/training/"
     train_args=()
     if [[ "$GCC_ARCH" == x86-64-v3 ]]; then train_args+=(--require-avx2); fi
-    python3 -B "$SCRIPT_DIR/pgo_train.py" --bin-dir "$WORK_DIR/training" \
+    python3 -B "$SCRIPT_DIR/pgo_train.py" --bin-dir "$WORK_DIR/training" --lib-dir "$PREFIX/lib" \
         --raw-dir "$WORK_DIR/profile-raw" --llvm-profdata "$CLANG_ROOT/bin/llvm-profdata" \
         --out-profdata "$OUT_DIR/pgo-clang-$GCC_ARCH.profdata" "${train_args[@]}"
     cp "$REVISIONS_JSON" "$OUT_DIR/"

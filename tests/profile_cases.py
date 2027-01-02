@@ -7,6 +7,19 @@ import unittest
 from unittest.mock import patch
 
 import profile_store as ps
+import pgo_coverage as coverage
+import pgo_diagnostics as diag
+
+
+def sample_proof(sha):
+    rows = {}
+    for step, keys in [(0, coverage.LIBRARIES), *coverage.STEPS.items()]:
+        for key in keys:
+            lib, prefix = coverage.LIBRARIES[key]
+            rows[f"{step}:{key}"] = dict(archive=lib, member="probe.o", functions=1,
+                                          max_block=1, example=prefix + "probe")
+    return dict(counters=rows, seconds=[0.1]*22, sha256=sha)
+
 
 
 class MemoryStore:
@@ -48,6 +61,27 @@ def generation(run):
 
 
 class ProfileTests(unittest.TestCase):
+    def test_diagnostics(self):
+        for count, decision in ((1, "accept"), (100000, "retrain")):
+            lines = ["==> [engine:gpl:x86-64] Stage: ffmpeg (source)",
+                     f"warning: function control flow change detected (hash mismatch) func Hash = 1 up to {count} count discarded"]
+            result = diag.inspect(lines, "x86-64")
+            self.assertEqual(result["stages"]["ffmpeg"]["max_discard_bound"], count)
+            self.assertEqual(diag.decide(0, "reuse", result), decision)
+            self.assertEqual(diag.decide(0, "build", result), "accept")
+            for rc in (1, 2, 137):
+                self.assertEqual(diag.decide(rc, "reuse", result), "failure")
+        unknown = diag.inspect(["warning: profile data may be out of date"], "x86-64")
+        self.assertEqual(diag.decide(0, "reuse", unknown), "accept")
+
+    def test_counters(self):
+        for key, value in (("member", ""), ("functions", 0), ("max_block", 0), ("example", "unrelated")):
+            rows = sample_proof("test")["counters"]
+            coverage.verify(rows)
+            rows["18:dav1d"][key] = value
+            with self.assertRaises(ValueError):
+                coverage.verify(rows)
+
     def test_failure_atomic_pair(self):
         for failure in (ps.FILES[-1], "replace"):
             store = MemoryStore()

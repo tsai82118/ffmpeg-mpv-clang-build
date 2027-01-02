@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
+import hashlib
 import json
 import math
 import os
@@ -13,6 +15,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+import pgo_coverage
 
 
 def posix_to_wine_path(p: Path) -> str:
@@ -152,6 +156,31 @@ def run_wine(
         return 124, "TIMEOUT"
 
 
+CAPTION = "PGO office AV — العربية السَّلَامُ שלום Ελληνικά"
+FONT = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+
+
+def prepare_font(root):
+    # Local-only M0 font. Do not copy it to the release or PGO handoff.
+    license_file = Path("/usr/share/doc/fonts-dejavu-core/copyright")
+    if "License: bitstream-vera" not in license_file.read_text():
+        raise ValueError("unexpected font notice")
+    ft = ctypes.CDLL("libfreetype.so.6")
+    library, face = ctypes.c_void_p(), ctypes.c_void_p()
+    if ft.FT_Init_FreeType(ctypes.byref(library)) or ft.FT_New_Face(
+            library, os.fsencode(FONT), ctypes.c_long(0), ctypes.byref(face)):
+        raise ValueError("cannot inspect DejaVu Sans")
+    try:
+        if any(not ft.FT_Get_Char_Index(face, ctypes.c_ulong(ord(c))) for c in set(CAPTION)):
+            raise ValueError("caption glyph missing")
+    finally:
+        ft.FT_Done_Face(face)
+        ft.FT_Done_FreeType(library)
+    print("[PGO] DejaVu Sans glyphs verified", hashlib.sha256(FONT.read_bytes()).hexdigest())
+    (root / "fonts").mkdir()
+    shutil.copy2(FONT, root / "fonts")
+
+
 def build_training_steps(work_dir: Path, has_vmaf: bool) -> list[tuple[str, str, list[str]]]:
     """Return list of (label, exe_name, args) covering encode, decode, filters, VMAF, probe, and mpv playback."""
     ass_path = work_dir / "subs.ass"
@@ -165,7 +194,8 @@ def build_training_steps(work_dir: Path, has_vmaf: bool) -> list[tuple[str, str,
         "Style: Default,DejaVu Sans,54,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,24,1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-        "Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,PGO Training Subtitle Line 1\n",
+        "Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,"
+        r"{\blur3\bord3\shad2\frz10}" + CAPTION + "\n",
         encoding="utf-8",
         newline="\n",
     )
@@ -275,10 +305,10 @@ def build_training_steps(work_dir: Path, has_vmaf: bool) -> list[tuple[str, str,
             "CPU scaling, denoise, sharpening and libass rendering with native FFV1 encode",
             "ffmpeg.exe",
             [
-                "-y", "-hide_banner", "-loglevel", "error",
+                "-y", "-hide_banner", "-loglevel", "info",
                 "-i", src_y4m, "-frames:v", "24",
                 "-vf", "scale=1280:720:flags=lanczos,gblur=sigma=1.2,unsharp=5:5:0.8,"
-                       f"eq=contrast=1.1,ass={ass_file}",
+                       f"eq=contrast=1.1,ass={ass_file}:fontsdir=fonts:shaping=complex",
                 "-an", "-c:v", "ffv1", "-level", "3", out_ffv1,
             ],
         ),
@@ -296,8 +326,9 @@ def build_training_steps(work_dir: Path, has_vmaf: bool) -> list[tuple[str, str,
             "decode benchmark across H.264/HEVC/AV1/VP9",
             "ffmpeg.exe",
             [
-                "-hide_banner", "-loglevel", "error",
-                "-i", out_h264, "-i", out_x265_10, "-i", out_av1, "-i", out_vp9,
+                "-hide_banner", "-loglevel", "info", "-xerror", "-abort_on", "empty_output_stream",
+                "-i", out_h264, "-i", out_x265_10, "-c:v", "libdav1d", "-i", out_av1, "-i", out_vp9,
+                "-map", "0:a:0", "-map", "1:a:0", "-map", "2:a:0",
                 "-map", "0:v", "-map", "1:v", "-map", "2:v", "-map", "3:v",
                 "-f", "null", "-",
             ],
@@ -374,11 +405,35 @@ def build_training_steps(work_dir: Path, has_vmaf: bool) -> list[tuple[str, str,
             [
                 "--no-config", "--vo=null", "--ao=null", "--hwdec=no",
                 "--frames=50", "--msg-level=all=warn",
-                out_av1,
+                "--vd=libdav1d", "--msg-level=vd=debug", out_av1,
             ],
         ),
+        ("x265 8-bit", "ffmpeg.exe",
+         ["-y", "-v", "error", "-i", src_y4m, "-vf", "scale=640:360", "-frames:v", "12",
+          "-c:v", "libx265", "-pix_fmt", "yuv420p", "-preset", "medium", "-x265-params", "pools=2", "eight.mkv"]),
+        ("VP9 good", "ffmpeg.exe",
+         ["-y", "-v", "error", "-i", src_y4m, "-vf", "scale=640:360", "-frames:v", "12",
+          "-c:v", "libvpx-vp9", "-deadline", "good", "-cpu-used", "4", "-crf", "32", "-b:v", "0", "good.webm"]),
+        ("LAME MP3", "ffmpeg.exe",
+         ["-y", "-v", "error", "-i", src_wav, "-t", "1", "-c:a", "libmp3lame", "-b:a", "128k", "sample.mp3"]),
+        ("WebP still", "ffmpeg.exe",
+         ["-y", "-v", "error", "-i", src_y4m, "-vf", "scale=320:180", "-frames:v", "1",
+          "-c:v", "libwebp", "-f", "webp", "sample.webp"]),
     ])
     return steps
+
+
+def check_selection(index, output):
+    if index == 9:
+        selected = [s for s in output.splitlines() if "fontselect:" in s]
+        if not any("DejaVuSans" in s for s in selected) or "Glyph 0x" in output:
+            raise ValueError(f"unverified ASS font: {selected[:4]}")
+    else:
+        selected = [s for s in output.splitlines() if " -> " in s and "Stream #" in s]
+        for codec in ("aac", "opus", "flac", "libdav1d"):
+            if not any(codec in s.lower() for s in selected):
+                raise ValueError(f"missing step 11 decode: {codec}: {selected}")
+    print("[PGO-CHECK]", selected)
 
 
 def check_media(index, wine, probe, env, cwd, timeout):
@@ -411,6 +466,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--raw-dir", required=True, type=Path, help="Directory to store raw .profraw files")
     parser.add_argument("--llvm-profdata", required=True, type=Path, help="Path to llvm-profdata executable")
     parser.add_argument("--out-profdata", required=True, type=Path, help="Output merged .profdata path")
+    parser.add_argument("--lib-dir", type=Path)
     parser.add_argument("--no-vmaf", action="store_true", help="Skip libvmaf training step")
     parser.add_argument(
         "--step-timeout",
@@ -469,6 +525,7 @@ def main(argv: list[str] | None = None) -> int:
 
         steps = build_training_steps(work_dir, has_vmaf=not args.no_vmaf)
         passed = 0
+        durations = []
         try:
             with SharedXvfb() as disp:
                 if disp:
@@ -482,13 +539,20 @@ def main(argv: list[str] | None = None) -> int:
                     # so a missing profile cannot hide behind an earlier one.
                     prefix = f"step-{index:02d}-"
                     env["LLVM_PROFILE_FILE"] = posix_to_wine_path(args.raw_dir / f"{prefix}%p-%m.profraw")
+                    if index == 9 and args.lib_dir:
+                        prepare_font(work_dir)
                     t0 = time.monotonic()
                     rc, out = run_wine(wine_bin, exe_path, exe_args, env=env, cwd=work_dir, timeout=step_timeout)
                     dt = time.monotonic() - t0
+                    if rc == 0 and args.lib_dir and "--vd=libdav1d" in exe_args and "Selected decoder: libdav1d" not in out:
+                        raise ValueError(f"mpv decoder selection failed: {out[-600:]}")
+                    if rc == 0 and index in (9, 11) and args.lib_dir:
+                        check_selection(index, out)
                     if rc == 0 and any(p.is_file() and p.stat().st_size
                                        for p in args.raw_dir.glob(f"{prefix}*.profraw")):
                         if not check_media(index, wine_bin, args.bin_dir / "ffprobe.exe", env, work_dir, step_timeout):
                             return 1
+                        durations.append(round(dt, 3))
                         passed += 1
                         print(f"  [PGO-OK]   {label} ({dt:.1f}s)")
                     elif rc == 0:
@@ -517,7 +581,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
 
-    raw_files = sorted(p for p in args.raw_dir.glob("*.profraw") if p.is_file() and p.stat().st_size > 0)
+    raw_files = sorted(p for p in args.raw_dir.glob("step-*-*.profraw") if p.is_file() and p.stat().st_size > 0)
     if not raw_files:
         print("ERROR: No non-empty .profraw files were generated during Wine64 training.", file=sys.stderr)
         return 1
@@ -530,6 +594,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: llvm-profdata merge failed: {res.stderr}", file=sys.stderr)
         return 1
 
+    if args.lib_dir:
+        coverage = pgo_coverage.audit(args.llvm_profdata, args.lib_dir, tmp_out, args.raw_dir, not args.no_vmaf)
+        pgo_coverage.verify(coverage)
+        args.out_profdata.with_suffix(".coverage.json").write_text(json.dumps(
+            dict(counters=coverage, seconds=durations, sha256=hashlib.sha256(tmp_out.read_bytes()).hexdigest())))
     os.replace(tmp_out, args.out_profdata)
     print(
         f"[PGO] Merged {len(raw_files)} raw profile(s) from {passed}/{len(steps)} workloads "

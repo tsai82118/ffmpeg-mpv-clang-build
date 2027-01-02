@@ -15,7 +15,8 @@ THINLTO_IMPORT_FLAGS = (
 # Only actual manifest stages have their own upstream revision.
 PGO_PACKAGES = (
     "svt-av1", "aom", "vpx", "x265", "x264", "libjxl", "opus", "libass",
-    "libzimg", "libsoxr", "vmaf", "libplacebo", "ffmpeg", "mpv",
+    "libzimg", "libsoxr", "vmaf", "libplacebo",
+    "dav1d", "harfbuzz", "freetype", "lame", "libwebp", "ffmpeg", "mpv",
 )
 FFMPEG_COMPONENTS = ("libavfilter", "libavcodec", "libswscale", "libswresample")
 

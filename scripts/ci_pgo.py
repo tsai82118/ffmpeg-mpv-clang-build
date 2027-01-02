@@ -27,6 +27,7 @@ def assemble(dist, out, lock, repo, builder, channel):
     pin = json.loads((dist / "pinned-manifest" / f"{channel}.json").read_bytes())
     require(pin["channel"] == channel and pin["license"] == "gpl" and pin["profile"] == "full"
             and pin["manifest_sha256"] == digest, "unexpected training pin")
+    evidence = {}
     for arch in ARCHES:
         folder = dist / f"build-{channel}-{arch}"
         rev = json.loads((folder / "revisions.json").read_bytes())
@@ -35,6 +36,7 @@ def assemble(dist, out, lock, repo, builder, channel):
         require(all(rev["upstream_commits"][name] == item["commit"] for name, item in pin["packages"].items()),
                 "incorrect training sources")
         require((folder / f"pgo-arch-{arch}.json").is_file(), "missing architecture")
+        evidence[arch] = json.loads((folder / f"pgo-arch-{arch}.json").read_bytes())["coverage"]
     rc, summary = pgo.assemble_pgo_release(
         pin=pin, stamp=os.environ["STAMP"], in_dir=dist, out_dir=out, repository=repo, clang_version=lock["clang_version"],
         toolchain_digest=lock["image_digest"], manifest_sha256=digest, builder_commit=builder,
@@ -43,7 +45,7 @@ def assemble(dist, out, lock, repo, builder, channel):
     require(rc == 0, f"incomplete profile pair: {summary}")
     path = out / "pgo-metadata.json"
     meta = json.loads(path.read_bytes())
-    meta.update(channel=channel, version=version(channel), policy=policy(),
+    meta.update(coverage=evidence, channel=channel, version=version(channel), policy=policy(),
                 sources=sources(pin["packages"]), generation=os.environ["STAMP"])
     path.write_text(json.dumps(meta, sort_keys=True) + "\n")
     verify(out, lock, repo)

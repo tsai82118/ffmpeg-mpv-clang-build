@@ -555,7 +555,9 @@ def describe_profile(root: Path, arch: str, lock_path: Path, auto_init_flags: st
     profile = root / f"pgo-clang-{arch}.profdata"
     if not profile.stat().st_size:
         raise ValueError("Empty profile")
+    coverage = json.loads(profile.with_suffix(".coverage.json").read_bytes())
     _write_json(root / f"pgo-arch-{arch}.json", {
+        "coverage": coverage,
         "arch": arch, "filename": profile.name, "size_bytes": profile.stat().st_size,
         "sha256": sha256_file(profile), "clang_version": lock["clang_version"],
         "clang_full_version": lock["clang_full_version"], "llvm_commit": lock["llvm_commit"],

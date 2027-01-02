@@ -15,6 +15,7 @@ import local_nonfree as nf
 import manifest_tool
 import pgo_release as pr
 import target_policy
+from profile_cases import sample_proof
 
 
 class NonfreeTests(unittest.TestCase):
@@ -88,7 +89,8 @@ class NonfreeTests(unittest.TestCase):
                         archives={k: dict(sha256=sums[k], size_bytes=len(v)) for k, v in files.items()})
         files["SHA256SUMS-pgo.txt"] = "".join(f"{h}  {k}\n" for k, h in sums.items()).encode()
 
-        metadata.update(channel="nightly", version=nf.profile_store.version("nightly"),
+        metadata.update(coverage={a: sample_proof(sums[f"pgo-clang-{a}.profdata"]) for a in pr.VALID_ARCHES},
+                        channel="nightly", version=nf.profile_store.version("nightly"),
                         sources=dict(metadata["upstream_commits"]), policy=nf.profile_store.policy(),
                         generation="test")
         files["revisions-pgo.json"] = json.dumps(dict(channel="nightly", license="gpl", profile="full",

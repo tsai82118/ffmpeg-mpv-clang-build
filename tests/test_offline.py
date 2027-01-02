@@ -29,7 +29,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from source_cases import SourceTests
 from nonfree_cases import NonfreeTests
-from profile_cases import ProfileTests
+from profile_cases import ProfileTests, sample_proof
 
 
 def load_module(path: Path, name: str):
@@ -942,6 +942,7 @@ class ComplianceAndResourceTests(unittest.TestCase):
                 data = root / f"pgo-clang-{arch}.profdata"
                 data.write_bytes(arch.encode("ascii"))
                 (root / "revisions.json").write_text(json.dumps(rev))
+                data.with_suffix(".coverage.json").write_text(json.dumps(sample_proof(pr.sha256_file(data))))
                 pr.describe_profile(root, arch, lock_file, pr.AUTO_INIT_FLAGS)
                 with self.assertRaisesRegex(ValueError, "auto-init"):
                     pr.describe_profile(root, arch, lock_file, "")
@@ -1890,8 +1891,8 @@ class FullBuildTests(unittest.TestCase):
         self.assertIn("rev-parse HEAD", helper)
         self.assertIn("return 1", helper)
         engine = (SCRIPTS_DIR / "build-engine.sh").read_text()
-        self.assertIn("TARGET_OPTS+=(-fprofile-generate)", engine)
-        self.assertIn('!= *" -c "*', engine)
+        self.assertIn("TARGET_OPTS+=(-lclang_rt.profile)", engine)
+        self.assertIn('-c|-E|-S|-M|-MM|-fsyntax-only', engine)
 
     def test_pinned_input_bound_to_profile_license_and_sources(self):
         with tempfile.TemporaryDirectory() as td:
@@ -2136,6 +2137,8 @@ class DistributionTests(unittest.TestCase):
                 self.source_fixture(pin, rev, arch, "run-1")
                 (folder / "revisions.json").write_text(json.dumps(rev))
                 (folder / f"pgo-clang-{arch}.profdata").write_bytes(arch.encode("ascii"))
+                data = folder / f"pgo-clang-{arch}.profdata"
+                data.with_suffix(".coverage.json").write_text(json.dumps(sample_proof(pgo.sha256_file(data))))
                 pgo.describe_profile(folder, arch, REPO_ROOT / "toolchain.lock.json", pgo.AUTO_INIT_FLAGS)
             (root / "pinned-manifest/stable.json").write_text(json.dumps(pin))
             with mock.patch.dict(os.environ, STAMP="run-1"), mock.patch("builtins.print"):
@@ -2211,7 +2214,8 @@ class DistributionTests(unittest.TestCase):
         import pgo_release as pgo
         import target_policy as policy
         packages = {"svt-av1", "aom", "vpx", "x265", "x264", "libjxl", "opus", "libass",
-                    "libzimg", "libsoxr", "vmaf", "libplacebo", "ffmpeg", "mpv"}
+                    "libzimg", "libsoxr", "vmaf", "libplacebo", "ffmpeg", "mpv",
+                    "dav1d", "freetype", "harfbuzz", "lame", "libwebp"}
         libraries = {"libavcodec", "libavfilter", "libswscale", "libswresample"}
         manifest = json.loads((REPO_ROOT / "packages/manifest.json").read_bytes())
         self.assertTrue(packages.issubset(manifest["profiles"]["full"]))
@@ -2232,7 +2236,12 @@ class DistributionTests(unittest.TestCase):
             steps = pgo_train.build_training_steps(Path(td), has_vmaf=True)
         args = next(argv for label, _, argv in steps if "decode benchmark" in label)
         self.assertEqual(args.count("-i"), 4)
-        self.assertEqual(len(steps), 18)
+        self.assertEqual(len(steps), 22)
+        for token in ("0:a:0", "1:a:0", "2:a:0", "libdav1d"):
+            self.assertIn(token, args)
+        self.assertIn("--vd=libdav1d", steps[17][2])
+        for number, token in ((5,"realtime"), (19,"yuv420p"), (20,"good"), (21,"libmp3lame"), (22,"libwebp")):
+            self.assertIn(token, steps[number-1][2])
         self.assertIn("pan=stereo|c0=c0|c1=0.5*c0", steps[0][2])
         for token in ("zscale=1920:1080:filter=lanczos", "transfer=smpte2084", "primaries=2020",
                       "format=yuv420p10le", "3840x2160", "hdr1080.mkv"):
@@ -2296,7 +2305,7 @@ class DistributionTests(unittest.TestCase):
                                          "--llvm-profdata", str(root / "llvm-profdata"),
                                          "--out-profdata", str(root / "output.profdata")])
             self.assertEqual(status, 1)
-            self.assertEqual(len(set(patterns)), 18)
+            self.assertEqual(len(set(patterns)), 22)
             self.assertIn("Refusing partial profile", log.call_args.args[0])
             process.assert_not_called()
 
