@@ -25,7 +25,7 @@ FFmpeg、ffprobe、ffplay 和 mpv 在最終連結時採用 `-import-instr-limit=
 
 目標端 PGO 涵蓋 **14 個建置階段**，包括 SVT-AV1、libaom、libvpx、x265、x264、libjxl、libopus、libass、zimg、libsoxr、VMAF、libplacebo、FFmpeg 和 mpv。FFmpeg 內的 libavfilter、libavcodec、libswscale 和 libswresample 共用 FFmpeg 的來源版本。18 個合成案例涵蓋軟體編解碼、重度 CPU 濾鏡、ASS 繪製、縮放、音訊重取樣、探測及播放。每個案例都須成功並產生非空計數檔，才能合併該架構的資料。
 
-**新版 M0 的完整產品 PGO 尚待驗收。** 一般 CI 有相容的雙架構資料時會自動回用。缺少資料、超過有效期或只涵蓋舊版五個目標時，CI 保留上述 ThinLTO 設定，略過 PGO 且不自動重訓。手動指定不相容的 `--pgo-dir` 會報錯。[歷史實測報告](docs/m3-lto.md) 保留原先 15 組冷建置、30 個 ZIP 與同機編解碼量測，尚無新配置的效能或體積數據。
+**新版 M0 的完整產品 PGO 尚待驗收。** [M3 回用及刷新流程](docs/m3-profiles.md) 先驗證完整雙架構資料，失效時在同一輪重訓。nightly 用未滿七天的 `pgo-latest`，stable 用版本與來源完全匹配的 `pgo-stable`。手動指定不相容的 `--pgo-dir` 會報錯。[歷史實測報告](docs/m3-lto.md) 保留原先 15 組冷建置、30 個 ZIP 與同機編解碼量測，尚無新配置的效能或體積數據。
 
 ### WSL2 本機 nonfree 建置（實驗性）
 
@@ -98,7 +98,7 @@ FFmpeg、ffprobe、ffplay 和 mpv 在最終連結時採用 `-import-instr-limit=
 | M2b | 加入 Wave 3 的 21 項功能。在 Wine 驗證註冊與合成輸出，再重驗 ZIP、PE、授權及雜湊。 |
 | M2c | mpv 內附 25 支預設關閉的 GLSL。比對兩個架構的 shader 雜湊與來源。[`check-updates.yml`](.github/workflows/check-updates.yml) 進入預設分支後每日輸出 JSON 和 Markdown，僅報告候選更新。 |
 | M3a | 完整產品統一採用 ThinLTO。每包的 `build-report.json` 記錄 `LtoMode`、`ThinLtoImportFlags`、`OptimizationProfile` 和 `PgoPackages`。連結器仍依鎖定與即時記憶體狀況控制併發。 |
-| M3b | 訓練須手動選定單一頻道並開啟 `pgo_training`，僅用 `gplv3-synthetic-lavfi`。v3 先查 AVX2。驗證兩架構的目標、來源、工具鏈、大小和雜湊後才可發佈 `pgo-latest`。一般 CI 只回用未滿七天的相容資料。 |
+| M3b | 兩架構共用同一輪固定來源，限 GPL 合成訓練。手動使用 `force_pgo_retrain` 可略過下載。測試分支僅驗收，不能寫入正式資產。 |
 | M3c | 每個頻道與架構的 ccache、sccache 和 Cargo 合計上限 900 MiB。四路分攤 repo 目前用量距 9 GB 的剩餘額度，無法取得用量時跳過儲存。快取寫入成功後只清理同一分支的舊世代。交接 artifact 保留 1 天並在流程結束時清除。 |
 
 預設 `publish=false`，CI 僅交接驗證結果與來源資料。只有在 `main` 手動開啟發佈並通過兩個架構的驗證後，發佈工作才有寫入 Release 的權限。訓練模式只交接 profile 與對應紀錄。Stable 檔名含產品、版本與 UTC 時間戳，兩個產品分別保留最近兩個版本，並在遠端檔案大小與雜湊驗證成功後才清理舊檔。

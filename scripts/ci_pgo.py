@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Share one verified profile pair per build. Publishing requires an explicit main dispatch."""
+"""Share one verified profile pair per build. Only trusted main jobs can publish."""
 
 import argparse
 from datetime import datetime, timezone
@@ -7,16 +7,11 @@ import json
 import os
 from pathlib import Path
 import shutil
-import tempfile
 
 import pgo_release as pgo
 from full_build import ARCHES, require
 from manifest_tool import sha256_file
-from publish_release import gh
 from profile_store import policy, version, sources, restore, validate, promote, authorize
-
-TAG = "pgo-latest"
-API = "repos/{owner}/{repo}/releases"
 
 
 def verify(root, lock, repo):
@@ -55,7 +50,6 @@ def assemble(dist, out, lock, repo, builder, channel):
     print("Both synthetic profiles verified", meta["archives"])
 
 
-
 def publish(stage, builder):
     authorize(os.environ, builder)
     promote(stage, builder)
@@ -92,7 +86,17 @@ def main():
     meta = validate(stage, lock, repo, channel, pin["packages"], fresh=True)
     require(meta["builder_commit"] == builder and meta["generation"] == os.environ["STAMP"],
             "untrusted candidate provenance")
+    rev = json.loads((stage / "revisions-pgo.json").read_bytes())
+    require(rev["resolution_id"] == pin["resolution_id"] and pin["channel"] == channel
+            and pin["license"] == "gpl" and pin["profile"] == "full", "wrong training resolution")
     if action == "publish":
+        for arch in ARCHES:
+            handoff = Path("/tmp/dist") / f"build-{channel}-{arch}"
+            names = ["pgo-metadata.json", f"pgo-clang-{arch}.profdata"]
+            require((handoff / "profile-use.txt").read_text().splitlines() ==
+                    [f"{sha256_file(stage / name)}  {name}" for name in names]
+                    and json.loads((handoff / "summary.json").read_bytes())["optimization"] == "pgo",
+                    f"{arch}: candidate did not produce the accepted products")
         publish(stage, builder)
 
 

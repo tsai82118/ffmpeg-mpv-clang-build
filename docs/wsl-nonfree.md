@@ -42,7 +42,7 @@ bash scripts/build-nonfree.sh --channel nightly --product both --arch x86-64-v3
 
 ## 預訓練資料與快取
 
-`--pgo auto` 預設從本專案 `pgo-latest` 檢查雙架構資料。中繼資料尚未發佈、滿七天、工具鏈或所需來源版本不相容時，會說明原因並使用 ThinLTO。`--pgo required` 遇到缺件或不相容即停止。`--pgo off` 略過 PGO 下載。網路錯誤、已選定的資料缺檔或校驗失敗會停止，請排除原因或明確使用 `off`。
+`--pgo auto` 依頻道讀取 [M3 雙架構資料](m3-profiles.md)。stable 只回用相同穩定版本與相符來源，不按時間過期。nightly 或 daily 僅接受未滿七天的相容資料。網路失敗、資料缺失、過期、相容性或 SHA-256 驗證失敗時，auto 會警告並使用純 ThinLTO。`--pgo required` 會停止，`--pgo off` 不下載。
 
 M0 映像和按架構與映像識別碼隔離的 Docker 快取可省去重複工作。目標端 PGO 用於最佳化成品，腳本不會自行訓練，也不保證縮短編譯時間。只會回用共用目標的合成訓練資料，沒有針對新增 nonfree 庫的訓練。
 

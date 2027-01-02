@@ -37,9 +37,14 @@ end)
         run([mpv, "--no-config", "--vo=null", "--ao=null", "--sid=1", "--teletext-page=100",
              "--log-file=render.log", "--script=capture.lua", "--osd-level=0", "page.ts"], root)
     finally:
-        for line in (root / "render.log").read_text(errors="replace").splitlines():
+        log = (root / "render.log").read_text(errors="replace")
+        for line in log.splitlines():
             if any(k in line.lower() for k in ("teletext", "zvbi", "cue time", "screenshot", "[e]")):
                 print(line[:300])
+    if "cue time=" not in log or "track=1" not in log or not any(
+            key in log.lower() for key in ("dvb_teletext", "libzvbi", "dvb teletext")):
+        raise ValueError("Missing selected DVB Teletext track or cue time")
+
     def pixels(name):
         return run([ff, "-v", "error", "-i", name, "-vf", "scale=720:576", "-pix_fmt", "gray",
                     "-f", "rawvideo", "pipe:1"], root).stdout

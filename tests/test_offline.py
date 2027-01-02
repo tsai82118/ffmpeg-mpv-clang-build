@@ -29,6 +29,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from source_cases import SourceTests
 from nonfree_cases import NonfreeTests
+from profile_cases import ProfileTests
 
 
 def load_module(path: Path, name: str):
@@ -2132,7 +2133,20 @@ class DistributionTests(unittest.TestCase):
             with mock.patch.dict(os.environ, STAMP="run-1"), mock.patch("builtins.print"):
                 ci_pgo.assemble(root, root / "dist", lock, repo, builder, "stable")
             self.assertEqual(ci_pgo.verify(root / "dist", lock, repo)["status"], "verified")
+            import profile_store as store
             metadata = root / "dist/pgo-metadata.json"
+            initial = json.loads(metadata.read_bytes())
+            old = dict(initial, built_utc="2020-01-01T00:00:00Z")
+            metadata.write_text(json.dumps(old))
+            store.validate(root / "dist", lock, repo, "stable", pin["packages"])
+            with self.assertRaises(ValueError):
+                store.validate(root / "dist", lock, repo, "nightly", pin["packages"])
+            for values in (dict(channel="nightly", version=store.version("nightly")),
+                           dict(policy={}), dict(version="unsupported"), dict(builder_commit="d"*64)):
+                metadata.write_text(json.dumps(dict(old, **values)))
+                with self.assertRaises(ValueError):
+                    store.validate(root / "dist", lock, repo, values.get("channel", "stable"), pin["packages"])
+            metadata.write_text(json.dumps(initial))
             original = json.loads(metadata.read_bytes())
             params = dict(mode="auto", prev_metadata=metadata, now_utc=original["built_utc"],
                           clang_version=lock["clang_version"], toolchain_digest=lock["image_digest"])
@@ -2154,7 +2168,7 @@ class DistributionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ci_pgo.verify(root / "dist", lock, repo)
             with mock.patch.dict(os.environ, GITHUB_EVENT_NAME="push", PUBLISH="true", TRAIN="true"), \
-                    mock.patch.object(ci_pgo, "gh") as gh, self.assertRaises(ValueError):
+                    mock.patch("profile_store.gh") as gh, self.assertRaises(ValueError):
                 ci_pgo.publish(root / "dist", builder)
             gh.assert_not_called()
             rev["license"] = "nonfree"

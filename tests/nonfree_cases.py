@@ -92,6 +92,9 @@ class NonfreeTests(unittest.TestCase):
                         sources=dict(metadata["upstream_commits"]), policy=nf.profile_store.policy(),
                         generation="test")
         files["revisions-pgo.json"] = json.dumps(dict(channel="nightly", license="gpl", profile="full",
+            source_stamp="test", toolchain_digest=self.lock["image_digest"], verification_complete=True,
+            manifest_sha256=metadata["policy"]["inputs"]["manifest.json"],
+            source_receipts_by_arch=dict.fromkeys(pr.VALID_ARCHES, {}),
             repo_sha=metadata["builder_commit"], upstream_commits=metadata["sources"])).encode()
 
         def fetch(stage, channel):
