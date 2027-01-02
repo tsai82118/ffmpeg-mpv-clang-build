@@ -15,7 +15,14 @@ case "$PKG_NAME" in
         # Exercise the actual MinGW static closure, without contacting any server.
         read -ra curl_flags <<< "$("$TARGET_ARCH-pkg-config" --static --cflags --libs libcurl)"
         "$TARGET_ARCH-clang" "$SCRIPT_DIR/check-curl.c" "${curl_flags[@]}" -o "$BUILD_DIR/check-curl.exe"
-        WINEDEBUG=-all WINEPREFIX="$WORK_DIR/curl-wine" wine "$BUILD_DIR/check-curl.exe"
+        # /work belongs to the runner. Wine requires an existing prefix owned
+        # by its own UID. The engine removes this private tree with the stage.
+        (
+            WINEPREFIX="$(mktemp -d "$BUILD_DIR/curl-wine.XXXXXXXX")"
+            export WINEPREFIX WINEARCH=win64 WINEDEBUG=-all
+            wine "$BUILD_DIR/check-curl.exe"
+            timeout 60s wineserver -w
+        )
         ;;
     dlfcn) cross_cmake -DBUILD_TESTS=OFF ;;
     ladspa) install -m 644 "$SRC_DIR/src/ladspa.h" "$PREFIX/include/" ;;

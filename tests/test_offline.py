@@ -1967,6 +1967,13 @@ class FullBuildTests(unittest.TestCase):
                 cache_policy.plan_budget()
             self.assertEqual(out.read_text().strip(), "cache_mib=0")
 
+    def test_curl_wine_prefix_is_private_to_stage(self):
+        recipe = (REPO_ROOT / "scripts.d/66-filters.sh").read_text().split("    curl)", 1)[1].split(";;", 1)[0]
+        self.assertIn('mktemp -d "$BUILD_DIR/curl-wine.XXXXXXXX"', recipe)
+        self.assertNotIn("$WORK_DIR/curl-wine", recipe)
+        self.assertLess(recipe.index("export WINEPREFIX"), recipe.index('wine "$BUILD_DIR/check-curl.exe"'))
+        self.assertIn("timeout 60s wineserver -w", recipe)
+
     def test_native_shader_compiler_environment(self):
         recipe = (REPO_ROOT / "scripts.d/30-shaderc.sh").read_text()
         host, target = recipe.split('\ncmake -S "$SRC_DIR"')
