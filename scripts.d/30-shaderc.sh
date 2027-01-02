@@ -22,11 +22,13 @@ set -euo pipefail
 # shaderc libraries cannot serve as executables during cross-compilation.
 if [[ "$PROFILE" == full ]]; then
     host="$BUILD_DIR/glslang-host"
-    cmake -S "$SRC_DIR/third_party/glslang" -B "$host" -G Ninja \
+    # CMake reads the exported MinGW toolchain even with explicit host compilers.
+    env -u CMAKE_TOOLCHAIN_FILE -u PKG_CONFIG_LIBDIR cmake -S "$SRC_DIR/third_party/glslang" -B "$host" -G Ninja \
         -DCMAKE_C_COMPILER="$HOST_CC" -DCMAKE_CXX_COMPILER="$HOST_CXX" \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG" \
         -DENABLE_OPT=OFF -DENABLE_GLSLANG_BINARIES=ON -DGLSLANG_TESTS=OFF
-    cmake --build "$host" --target glslang-standalone --parallel "$((JOBS < 2 ? JOBS : 2))"
+    env -u CMAKE_TOOLCHAIN_FILE cmake --build "$host" --target glslang-standalone --parallel "$((JOBS < 2 ? JOBS : 2))"
+    "$host/StandAlone/glslang" --version
     install -Dm755 "$host/StandAlone/glslang" "$WORK_DIR/bin/glslang"
     cp -a "$SRC_DIR/third_party/spirv-headers/include/spirv" "$PREFIX/include/"
 fi

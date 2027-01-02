@@ -1966,6 +1966,14 @@ class FullBuildTests(unittest.TestCase):
                 cache_policy.plan_budget()
             self.assertEqual(out.read_text().strip(), "cache_mib=0")
 
+    def test_native_shader_compiler_environment(self):
+        recipe = (REPO_ROOT / "scripts.d/30-shaderc.sh").read_text()
+        host, target = recipe.split('\ncmake -S "$SRC_DIR"')
+        self.assertIn('env -u CMAKE_TOOLCHAIN_FILE -u PKG_CONFIG_LIBDIR cmake -S', host)
+        self.assertIn('env -u CMAKE_TOOLCHAIN_FILE cmake --build', host)
+        self.assertLess(host.index('"$host/StandAlone/glslang" --version'), host.index("install -Dm755"))
+        self.assertIn('-DCMAKE_TOOLCHAIN_FILE="$CMAKE_TOOLCHAIN_FILE"', target)
+
     def test_full_workflow_publish_and_smoke_gates(self):
         wf = "".join((REPO_ROOT / ".github/workflows" / name).read_text() for name in ("build.yml", "m3-channel.yml"))
         for phrase in ("--profile full", "actions/artifacts/", "always()", "inputs.publish",
